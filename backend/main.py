@@ -24,6 +24,7 @@ import db
 import drilldown
 import embedding
 import feed as feed_scoring
+import future_work
 import arxiv_tracker
 import citation_quality
 import tools
@@ -2375,6 +2376,47 @@ def graph_review(request: GraphReviewRequest):
     return outline
 
 
+class FutureWorkRequest(BaseModel):
+    filenames: list[str] = Field(default_factory=list)
+    use_model: bool = False
+    model: str = ""
+
+
+@app.post("/graph/future-work")
+async def graph_future_work(request: FutureWorkRequest):
+    """抽取未来工作，并对照更晚的库内论文判断"是否已被解决"（结论带"疑似"）。"""
+    await embedding.detect()
+
+    units = load_units(request.filenames or None)
+    if not units:
+        raise HTTPException(status_code=400, detail="库里还没有可分析的论文单元，请先入库。")
+
+    units_by_paper: dict[str, list[dict]] = {}
+    for unit in units:
+        name = unit.get("filename") or ""
+        if name:
+            units_by_paper.setdefault(name, []).append(unit)
+
+    years = {
+        paper.filename: paper.year
+        for paper in citation_graph.load_papers(PARSED_DIR)
+    }
+
+    generate = None
+    if request.use_model:
+        resolved = await resolve_model(request.model)
+
+        async def generate(prompt: str):
+            return await generate_answer(prompt, resolved)
+
+    payload = await future_work.build_future_work(
+        units_by_paper, years, embed_texts, generate=generate, use_model=request.use_model,
+    )
+
+    if not payload["count"]:
+        raise HTTPException(status_code=400, detail=payload.get("message") or "没有抽到未来工作。")
+
+    return payload
 
 
 @app.on_event("startup")

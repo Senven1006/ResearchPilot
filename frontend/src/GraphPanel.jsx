@@ -12,6 +12,12 @@ import { apiFetch } from './api'
  * 交互：拖拽画布平移、滚轮缩放、悬停高亮、点击看详情、年份过滤、一键生成综述骨架。
  */
 
+const STATUS_STYLE = {
+  solved_candidate: { color: '#1f8a5f', chip: '#e6f6ee', bg: '#f4fbf7' },
+  partial: { color: '#a15c00', chip: '#fdf1e3', bg: '#fffaf3' },
+  open: { color: '#4c3fd6', chip: '#f0ecff', bg: '#fbfaff' },
+}
+
 const ROLE_STYLE = {
   foundational: { color: '#6c4bd8', ring: '#b9a6ff', label: '基石文献' },
   paper: { color: '#2f6feb', ring: '#a9c4ff', label: '库内论文' },
@@ -52,6 +58,9 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
   const [topic, setTopic] = useState('注意力机制与机器翻译')
   const [outline, setOutline] = useState(null)
   const [outlineLoading, setOutlineLoading] = useState(false)
+  const [future, setFuture] = useState(null)
+  const [futureLoading, setFutureLoading] = useState(false)
+  const [futureError, setFutureError] = useState('')
 
   // 渲染循环里要读的"当前状态"放 ref：避免每次悬停/选中都重启 requestAnimationFrame
   const hoverRef = useRef(null)
@@ -367,6 +376,25 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
     }
   }, [open])
 
+  async function extractFutureWork() {
+    setFutureLoading(true)
+    setFutureError('')
+    try {
+      const res = await apiFetch('/api/graph/future-work', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames: [] }),
+      })
+      const payload = await res.json()
+      if (!res.ok) throw new Error(payload.detail || '抽取失败')
+      setFuture(payload)
+    } catch (err) {
+      setFutureError(err.message || '抽取失败')
+    } finally {
+      setFutureLoading(false)
+    }
+  }
+
   async function makeOutline() {
     setOutlineLoading(true)
     setError('')
@@ -643,6 +671,65 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                     </div>
                   ))}
                   <div style={{ fontSize: '11.5px', color: '#8d87a8' }}>{outline.note}</div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ borderTop: '1px solid #f1eefb', paddingTop: '12px' }}>
+              <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '6px' }}>
+                研究前沿（Future Work）
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#8d87a8', lineHeight: 1.6, marginBottom: '8px' }}>
+                从 Future Work / Conclusion 抽 idea（引文逐字校验），再对照更晚的库内论文判断是否已被解决。
+              </div>
+              <button
+                type="button"
+                onClick={extractFutureWork}
+                disabled={futureLoading}
+                style={{
+                  width: '100%', border: '1px solid #d9cfff', background: '#f7f4ff', color: '#4c3fd6',
+                  borderRadius: '9px', padding: '9px', fontSize: '12.5px', cursor: futureLoading ? 'default' : 'pointer',
+                  opacity: futureLoading ? 0.7 : 1,
+                }}
+              >
+                {futureLoading ? '抽取中…' : '抽取未来工作'}
+              </button>
+
+              {futureError && (
+                <div style={{ marginTop: '8px', fontSize: '11.5px', color: '#a12b2b' }}>{futureError}</div>
+              )}
+
+              {future && (
+                <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ fontSize: '11.5px', color: '#8d87a8' }}>
+                    共 {future.count} 条 · 抽取方式：{future.method === 'llm+verbatim-check' ? '模型归纳 + 逐字校验' : '确定性规则'}
+                  </div>
+                  {(future.ideas || []).slice(0, 8).map((idea, index) => (
+                    <div key={index} style={{
+                      border: '1px solid #f1eefb', borderRadius: '10px', padding: '8px 10px',
+                      background: STATUS_STYLE[idea.status]?.bg || '#fff',
+                    }}>
+                      <div style={{ fontSize: '11.5px', lineHeight: 1.55, color: '#3b3459' }}>
+                        {idea.idea}
+                      </div>
+                      <div style={{ marginTop: '4px', display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span style={{
+                          fontSize: '10.5px', fontWeight: 700, borderRadius: '999px', padding: '1px 7px',
+                          color: STATUS_STYLE[idea.status]?.color || '#5b5478',
+                          background: STATUS_STYLE[idea.status]?.chip || '#f4f2ff',
+                        }}>
+                          {idea.status_label}
+                        </span>
+                        <span style={{ fontSize: '10.5px', color: '#8d87a8' }}>
+                          {idea.paper} · p{idea.page || '?'}{idea.mentions > 1 ? ` · ${idea.mentions} 篇提到` : ''}
+                        </span>
+                      </div>
+                      <div style={{ marginTop: '4px', fontSize: '11px', color: '#6b6488', lineHeight: 1.55 }}>
+                        {idea.status_reason}
+                      </div>
+                    </div>
+                  ))}
+                  {future.note && <div style={{ fontSize: '11px', color: '#8d87a8' }}>{future.note}</div>}
                 </div>
               )}
             </div>
