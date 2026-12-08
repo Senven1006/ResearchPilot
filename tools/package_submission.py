@@ -136,8 +136,9 @@ docker run -d -p 8000:8000 -e DEEPSEEK_API_KEY=sk-xxx -e DEMO_SEED=1 \\
 - 源码**不含任何密钥**：`.env` 未打包，请按 `backend/.env.example` 自行配置。
 - 没有本地 Ollama 时自动降级为内置哈希嵌入（384 维），功能完整、检索精度略降，界面会标注当前后端。
 - 单文档页数上限默认 600 页；线上实例为 2 核 2G，限制 `MAX_PAGES=200`。
-- 离线测试：`cd 02-源码/backend && python -m pytest` → 41 个用例，约 3.7 秒，不联网、不依赖模型。
+- 离线测试：`cd 02-源码/backend && python -m pytest` → 42 个用例，约 4.2 秒，不联网、不依赖模型。
 - 引用图谱：`GET /graph/summary`、`POST /graph/review`；建图用入库时落盘的解析缓存，无需重新解析。
+- 前端侧栏新增「学术图谱」与「Agent 助手」：图谱页可拖拽缩放、点节点看被引与基石分；Agent 页可展开每一步的工具、参数与观察。
 """
 
 
