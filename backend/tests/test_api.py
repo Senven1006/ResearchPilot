@@ -373,6 +373,15 @@ def test_graph_summary_builds_citation_edges(client, tmp_path, monkeypatch):
     assert payload["weights"]["pagerank"] == 0.45
     assert "PageRank" in payload["note"]
 
+    # 前端渲染需要完整的节点/边：节点带角色，边标出是否库内互引
+    network = payload["network"]
+    assert len(network["nodes"]) == payload["stats"]["papers"] + payload["stats"]["references"]
+    assert len(network["edges"]) == payload["stats"]["edges"]
+    roles = {node["node"]: node["role"] for node in network["nodes"]}
+    assert roles["2101.00001"] == "paper"
+    assert any(role == "foundational" for role in roles.values())
+    assert sum(1 for edge in network["edges"] if edge["internal"]) == payload["stats"]["internal_edges"]
+
 
 def test_graph_review_returns_four_sections(client, tmp_path, monkeypatch):
     parsed = tmp_path / "parsed"

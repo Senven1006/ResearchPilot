@@ -158,7 +158,7 @@ def test_parse_arxiv_entry_handles_missing_entry():
         tools.parse_arxiv_entry("<feed xmlns='http://www.w3.org/2005/Atom'></feed>")
 
 
-def test_agent_calls_tool_then_answers(client, tmp_path, monkeypatch):
+def test_agent_calls_tool_then_answers(client, tmp_path, monkeypatch, offline_models):
     monkeypatch.setattr(main, "PARSED_DIR", tmp_path / "empty-parsed")
 
     replies = [
@@ -186,21 +186,48 @@ def test_agent_calls_tool_then_answers(client, tmp_path, monkeypatch):
     assert payload["model"] == "stub-model"
 
 
-def test_agent_respects_max_steps(client, monkeypatch):
+def test_agent_respects_max_steps(client, monkeypatch, offline_models):
+    """步数用尽后要补一次"只能回答"的调用，而不是把半截观察当答案。"""
+    calls = {"count": 0}
+
     async def always_tool(prompt: str, model: str):
+        calls["count"] += 1
+        # 每步换成不同参数，模拟模型在推进而不是原地打转
         return '{"tool": "list_papers", "arguments": {}}', "stub-model"
 
     monkeypatch.setattr(main, "generate_answer", always_tool)
 
     payload = client.post("/agent/ask",
                           json={"question": "随便问", "max_steps": 2}).json()
-    assert payload["stopped_reason"] == "max_steps"
+
+    assert payload["stopped_reason"] == "answered_after_repeat"
     assert len(payload["steps"]) == 2
-    assert payload["tools_used"] == ["list_papers", "list_papers"]
+    assert payload["steps"][-1]["ok"] is False
+    assert "已跳过执行" in payload["steps"][-1]["observation"]["error"]
     assert payload["answer"]
 
 
-def test_agent_accepts_plain_text_final_answer(client, monkeypatch):
+def test_agent_falls_back_to_answer_after_budget(client, monkeypatch, offline_models):
+    """工具预算用完时的收尾调用：模型这次必须给 answer。"""
+    replies = iter([
+        '{"tool": "list_papers", "arguments": {}}',
+        '{"tool": "citation_graph", "arguments": {"top_n": 5}}',
+        '{"answer": "库内共 21 篇论文。"}',
+    ])
+
+    async def scripted(prompt: str, model: str):
+        return next(replies), "stub-model"
+
+    monkeypatch.setattr(main, "generate_answer", scripted)
+
+    payload = client.post("/agent/ask",
+                          json={"question": "库里有多少论文？", "max_steps": 2}).json()
+    assert payload["stopped_reason"] == "answered_after_budget"
+    assert payload["tools_used"] == ["list_papers", "citation_graph"]
+    assert payload["answer"] == "库内共 21 篇论文。"
+
+
+def test_agent_accepts_plain_text_final_answer(client, monkeypatch, offline_models):
     async def plain_text(prompt: str, model: str):
         return "现有证据不足，无法回答该问题。", "stub-model"
 

@@ -51,7 +51,7 @@
 | 变量 | 值 | 说明 |
 |---|---|---|
 | `DEEPSEEK_API_KEY` | `sk-...` | **必填**，问答与翻译都靠它；只在 Render 控制台填写，不要写进仓库 |
-| `DEEPSEEK_MODEL` | `deepseek-flash` | 可留默认 |
+| `DEEPSEEK_MODEL` | `deepseek-chat` | 可留默认 |
 | `DEMO_SEED` | `1` | 空库时自动灌入一篇"系统生成的示例论文"，评审打开就有内容 |
 | `CHROMA_PATH` | `/data/chroma` | 容器内数据目录（免费层为临时磁盘，见第 5 节） |
 | `MAX_PAGES` | `80` | 免费层 512 MB 内存，页数上限收到 80，超限返回 413 而不是 OOM |

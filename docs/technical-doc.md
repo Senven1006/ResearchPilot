@@ -26,8 +26,8 @@ ResearchPilot 的定位是：**把一篇（或一批）PDF 变成可检索、可
 
 | 交付物 | 内容 |
 |---|---|
-| 后端服务 | FastAPI 应用，10 个 Python 模块、6415 行代码（非空行）、31 个 HTTP 接口 |
-| 前端应用 | React 19 + Vite 单页应用，3 个界面（问答 / 结构化阅读 / 写作 Copilot），2992 行代码 |
+| 后端服务 | FastAPI 应用，10 个 Python 模块、6415 行代码（非空行）、27 个 HTTP 接口 |
+| 前端应用 | React 19 + Vite 单页应用，5 个界面（问答 / 结构化阅读 / 写作 Copilot / 学术图谱 / Agent 助手），3621 行 JSX + 87 行 JS |
 | 数据层 | ChromaDB 持久化向量库 + 本地文件缓存（原件留档、解析结果、图表裁图、译文、图表 SVG） |
 | 质量保障 | 离线 pytest 套件（41 个用例）+ 前端查重回归（9 条断言）+ GitHub Actions 双流水线（后端测试 / 前端静态检查、查重回归与构建） |
 | 工程文档 | README、环境变量模板、依赖清单、本技术文档 |
@@ -179,11 +179,11 @@ question -> hard terms (numbers / model ids / greek letters) + intent (table/for
 
 集合按嵌入后端隔离（`_hash` 后缀）是关键决策：不同后端的向量维度与语义空间都不兼容，混写会让检索彻底失真，而隔离后切换后端不需要重建另一侧的索引。
 
-## 3.5 接口清单（31 个）
+## 3.5 接口清单（27 个）
 
 | 分组 | 路径 | 说明 |
 |---|---|---|
-| 基础 | `GET /`、`GET /health`、`GET /papers/status` | 健康检查、嵌入后端与库统计，并标记原件可下载 |
+| 基础 | `GET /`、`GET /health`、`GET /papers/status`、`POST /chat` | 页面、健康检查、嵌入后端与库统计、直连对话（不走检索） |
 | 索引 | `POST /papers/index`、`POST /papers/batch-index` | 单篇 / 批量入库，`structure=true` 同步建单元并留档原件 |
 | 原件 | `GET /papers/file/{sha256}` | 取回留档 PDF；sha256 需为 64 位十六进制，缺失返回 404 |
 | 解析 | `POST /papers/parse`、`POST /papers/structure`、`GET /papers/structure/{id}`、`GET /papers/structure/{id}/figures/{name}` | 文本抽取、结构化解析、结果缓存、裁图 |
@@ -392,6 +392,8 @@ if request == "auto":                       return "deepseek" if key else ("loca
 
 结果与领域常识一致（Bahdanau 注意力是这一支的源头），也暴露了真实短板：参考文献切分质量决定图谱质量——双栏论文里 23 条引用来自"整段没切开"的合并块，这些块只用于连边、不生成单条文献标签；抽不到 arXiv 编号的条目只能按标题建外部节点，无法参与库内排名。
 
+**前端渲染**。`GraphPanel.jsx` 不引入图可视化库，用 Canvas 自写力导向布局：斥力（`k/d²`）+ 弹簧（库内边更短更硬）+ 向心力，`alpha` 逐帧衰减到 0.01 后停帧，避免持续抖动耗电；节点半径取 `√PageRank`，颜色分基石 / 库内论文 / 外部文献三类。交互支持拖拽画布、滚轮以光标为中心缩放、拖拽单节点、悬停高亮相邻边、点击看被引数/PageRank/基石分、年份滑块过滤，以及一键调用 `/graph/review` 在侧栏渲染四段综述骨架。21 篇语料对应 130 个节点、139 条边，整图在单帧内完成一次 O(n²) 斥力计算（130² ≈ 1.7 万对），普通笔记本上布局收敛后保持 60 fps。
+
 ## 5.10 工具注册表与 Agent 循环
 
 有了检索、断言核验、引用图谱与 arXiv 元数据之后，还差一层"让模型自己决定调哪个"的接口。`tools.py` 把它们（含 `writing.py` 的取文献逻辑）封装成 7 个工具，每个工具都带 JSON Schema：
@@ -408,11 +410,13 @@ if request == "auto":                       return "deepseek" if key else ("loca
 
 **调用契约**。`GET /tools` 返回全部 Schema；`POST /tools/{name}` 接收 `{"arguments": {...}}`，执行前校验参数白名单与必填项（未知参数、缺必填都返回 400），执行结果统一为 `{ok, tool, arguments, elapsed_ms, result}`。工具内部异常不会 500，而是 `ok=false` 并把错误文本带回。
 
-**Agent 循环**。`POST /agent/ask` 让模型自选工具：每一步模型只能输出一个 JSON——`{"tool": ..., "arguments": {...}}` 或 `{"answer": "..."}`；执行结果截断到 1600 字符作为观察喂回，最多 4 步（上限 6）。响应返回 `steps`（每步的工具、参数、是否成功、观察）、`tools_used`、`stopped_reason`（`answered` / `model_text` / `max_steps`）与所用模型，调用链完全可复核。
+**Agent 循环**。`POST /agent/ask` 让模型自选工具：每一步模型只能输出一个 JSON——`{"tool": ..., "arguments": {...}}` 或 `{"answer": "..."}`；执行结果截断到 1600 字符作为观察喂回，最多 4 步（上限 6）。提示词里显式给出"本轮还剩几次工具机会"，并规定同一工具+同样参数不得重复调用。两个兜底保证"不会把半截观察当答案"：① 检测到原地打转（与上一步完全相同的调用）时跳过该步并立即收尾；② 预算用尽仍未作答时，再发一次"禁止调用工具、只能回答"的请求，把这一步的结果作为最终答案。响应返回 `steps`（每步的工具、参数、是否成功、观察）、`tools_used`、`stopped_reason`（`answered` / `answered_after_budget` / `answered_after_repeat` / `model_text` / `max_steps`）与所用模型，调用链完全可复核。实测：问"库里哪篇被引最多、核心贡献是什么"，模型两步走完（`citation_graph` → `search_library`）并给出带论文标题的答案。
 
 为什么不用原生 function calling：在线 DeepSeek 与本地 Ollama 对 `tool_calls` 的支持并不一致，而"每步一个 JSON"的协议在两种后端上行为相同，且天然把每一步写进 trace；代价是要自己解析模型输出（容忍代码块与前后废话，解析失败即按最终答案处理，不重试、不空转）。
 
 **实测（离线用例，12 条）**：Schema 结构校验、未知工具/未知参数/缺必填均 400、检索工具返回带页码证据、图谱工具与最短路径、arXiv XML 解析与缓存命中（第二次不再请求）、Agent"先调工具再作答"（1 步）、步数上限（2 步即停）、纯文本直接作答、空问题 422。
+
+**前端 Agent 面板**。`AgentPanel.jsx` 做三件事：① 打开时拉 `/tools`，把 7 个工具的名字、说明与必填参数列在侧栏，评委能直接看到"模型能调什么"；② 提交问题后按 `steps` 逐步渲染时间线（工具名、参数 JSON、成功/失败、观察原文，长观察可折叠展开），把"黑箱"变成可复核的执行记录；③ 顶部徽标说明终止原因（`answered` / `model_text` / `max_steps`），避免把"步数用完"误读成"回答完成"。
 
 ---
 
@@ -426,7 +430,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 | Python | 3.12.7（`backend/.venv`） |
 | 关键依赖 | fastapi 0.143、chromadb 1.5.9、pymupdf 1.28.2、rapidocr-onnxruntime 1.4.4、numpy 2.5.4 |
 | 前端 | Node.js 24、React 19.2、Vite 8.3 |
-| 模型 | DeepSeek `deepseek-flash`（在线）；Ollama `qwen2.5:7b` + `nomic-embed-text`（本地） |
+| 模型 | DeepSeek `deepseek-chat`（在线，`DEEPSEEK_MODEL` 可换）；Ollama `qwen2.5:7b` + `nomic-embed-text`（本地） |
 | 测试语料 | arXiv 1706.03762 的 v1 与 v7（15 页论文），合成的 120 页"书籍"，合成的扫描件（页面渲染为图片后重建 PDF） |
 
 ## 6.2 测试方法

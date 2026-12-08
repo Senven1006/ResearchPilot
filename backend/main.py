@@ -69,14 +69,14 @@ LOCAL_MODEL = os.getenv("LOCAL_CHAT_MODEL", "qwen2.5:7b")
 EMBED_MODEL = os.getenv(
     "EMBED_MODEL", "nomic-embed-text:latest"
 )
-DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 DEEPSEEK_URL = os.getenv(
     "DEEPSEEK_BASE_URL", "https://api.deepseek.com"
 )
-CHROMA_PATH = os.getenv(
-    "CHROMA_PATH", "D:/ResearchPilot/data/chroma"
-)
+# 数据目录默认落在仓库的 data/ 下，换机器/换系统不需要改环境变量
+_DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "chroma"
+CHROMA_PATH = os.getenv("CHROMA_PATH", "").strip() or str(_DEFAULT_DATA_DIR)
 DATA_DIR = Path(CHROMA_PATH).parent
 PARSED_DIR = DATA_DIR / "parsed"
 FIGURES_DIR = DATA_DIR / "figures"
@@ -2163,6 +2163,7 @@ def graph_summary(top_n: int = Query(10, ge=3, le=50)):
         "papers_with_refs": sum(1 for paper in state["papers"] if paper.references),
         "cached_docs": len(list(PARSED_DIR.glob("*.json"))) if PARSED_DIR.exists() else 0,
         "foundational_criterion": analysis.get("foundational_criterion"),
+        "network": analysis.get("network", {"nodes": [], "edges": []}),
         "weights": citation_graph.FOUNDATIONAL_WEIGHTS,
         "note": "基石分 = 0.45×PageRank + 0.35×入度 + 0.20×共被引，均在当前库的引用图上计算。",
     }

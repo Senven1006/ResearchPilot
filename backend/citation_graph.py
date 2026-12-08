@@ -423,6 +423,24 @@ def analyze(graph: nx.DiGraph, top_n: int = 10) -> dict:
         "density": round(nx.density(graph), 4) if graph.number_of_nodes() > 1 else 0.0,
     }
 
+    # 前端渲染要完整的节点/边（含外部文献节点），单独给一份，避免前端再拼
+    foundational_ids = {item["node"] for item in foundational}
+    network = {
+        "nodes": [
+            {**item, "role": _node_role(item, foundational_ids)}
+            for item in papers + references
+        ],
+        "edges": [
+            {
+                "source": source,
+                "target": target,
+                "internal": graph.nodes[target].get("kind") == "paper",
+                "from_blob": bool(attrs.get("from_blob")),
+            }
+            for source, target, attrs in graph.edges(data=True)
+        ],
+    }
+
     return {
         "papers": papers,
         "references": references[:top_n * 2],
@@ -430,8 +448,16 @@ def analyze(graph: nx.DiGraph, top_n: int = 10) -> dict:
         "foundational_criterion": criterion,
         "co_citation": co_list,
         "internal_edges": internal_edges,
+        "network": network,
         "stats": stats,
     }
+
+
+def _node_role(item: dict, foundational_ids: set[str]) -> str:
+    """给前端上色用的角色：基石 / 库内论文 / 外部文献。"""
+    if item["node"] in foundational_ids:
+        return "foundational"
+    return "paper" if item["kind"] == "paper" else "reference"
 
 
 def review_outline(topic: str, papers: list[Paper], graph: nx.DiGraph,

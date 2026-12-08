@@ -436,6 +436,8 @@ AGENT_SYSTEM_PROMPT = """你是 ResearchPilot 的科研助手，可以使用下�
    - 给出最终答案：{{"answer": "中文回答，含 [证据 N] 或论文标题引用"}}
 3. 不要输出 JSON 以外的任何文字，不要嵌套代码块。
 4. 证据不足时直接说"现有证据不足"，不要编造。
+5. 同一工具不要用相同参数重复调用；观察已经够回答时，立刻给出 answer。
+6. 剩余步数见下方"本轮状态"，预算用完前必须收尾。
 
 已经执行过的步骤与观察：
 {history}
@@ -481,6 +483,31 @@ def _history_text(steps: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _repeated_call(steps: list[dict], tool_name: str, arguments: dict) -> bool:
+    """同一工具 + 同样参数连续出现两次，说明模型在原地打转。"""
+    if not steps:
+        return False
+    last = steps[-1]
+    return last["tool"] == tool_name and last["arguments"] == arguments
+
+
+async def _final_answer_without_tools(main, question: str, steps: list[dict],
+                                      tools_text: str, resolved_model: str) -> tuple[str, str]:
+    """步数用尽后补一次"只能回答"的调用，避免把半截观察当答案交出去。"""
+    prompt = AGENT_SYSTEM_PROMPT.format(tools=tools_text, history=_history_text(steps))
+    prompt += (
+        f"\n\n本轮状态：工具预算已用完（共 {len(steps)} 步）。"
+        f"\n用户问题：{question}\n"
+        "现在禁止再调用工具，只能基于上面的观察给出最终答案，"
+        "输出 {\"answer\": \"...\"}；证据不足就明说不足。"
+    )
+    text, model = await main.generate_answer(prompt, resolved_model)
+    action = _parse_action(text)
+    if action and isinstance(action.get("answer"), str):
+        return action["answer"].strip(), model
+    return text.strip(), model
+
+
 async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
                     model: str = "") -> dict:
     """模型自选工具的有界循环：最多 max_steps 步，每步留痕。"""
@@ -491,17 +518,20 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
         raise ToolError("question 不能为空。")
 
     max_steps = max(1, min(int(max_steps), 6))
+    # 空字符串表示"自动"：交给 resolve_model 决定用本地还是在线模型（与 /papers/ask 一致）
+    resolved_model = await main.resolve_model(model)
     steps: list[dict] = []
     tools_text = json.dumps(list_tools(), ensure_ascii=False, indent=1)
     stopped = "max_steps"
     final_answer = ""
     used_model = ""
 
-    for _ in range(max_steps):
+    for remaining in range(max_steps, 0, -1):
         prompt = AGENT_SYSTEM_PROMPT.format(tools=tools_text, history=_history_text(steps))
-        prompt += f"\n\n用户问题：{question}\n\n请给出下一步的 JSON："
+        prompt += f"\n\n本轮状态：本轮还剩 {remaining} 次工具调用机会。\n用户问题：{question}\n"
+        prompt += "\n请给出下一步的 JSON："
 
-        text, used_model = await main.generate_answer(prompt, model)
+        text, used_model = await main.generate_answer(prompt, resolved_model)
         action = _parse_action(text)
 
         if action is None:
@@ -524,6 +554,20 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
         if not isinstance(arguments, dict):
             arguments = {}
 
+        if _repeated_call(steps, tool_name, arguments):
+            # 原地打转：先提醒一次，仍重复就直接收尾，别浪费步数
+            steps.append({
+                "tool": tool_name,
+                "arguments": arguments,
+                "ok": False,
+                "observation": {"error": "与上一步完全相同，已跳过执行"},
+            })
+            final_answer, used_model = await _final_answer_without_tools(
+                main, question, steps, tools_text, resolved_model
+            )
+            stopped = "answered_after_repeat"
+            break
+
         try:
             outcome = await invoke(tool_name, arguments)
             observation = outcome["result"]
@@ -542,9 +586,12 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
             "observation": observation,
         })
 
-    if not final_answer:
-        final_answer = "工具调用达到步数上限，仍未得到可用答案。最后一步观察：" \
-                       + json.dumps(steps[-1]["observation"], ensure_ascii=False)[:600] if steps else ""
+    if not final_answer and steps:
+        # 预算用尽仍没给答案：补一次"只能回答"的调用，而不是把半截观察当答案
+        final_answer, used_model = await _final_answer_without_tools(
+            main, question, steps, tools_text, resolved_model
+        )
+        stopped = "answered_after_budget"
 
     return {
         "question": question,

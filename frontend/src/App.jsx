@@ -3,13 +3,15 @@ import { detectBatchConflicts } from './precheck'
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  Activity, BookOpen, Bot, Download, FileText, FolderOpen,
+  Activity, BookOpen, Bot, Download, FileText, FolderOpen, GitBranch,
   GraduationCap, MessageSquare, Plus, Send, Settings2,
   ShieldCheck, Sparkles, Upload, PanelLeftClose,
 } from 'lucide-react'
 import './App.css'
 import StructurePanel from './StructurePanel'
 import WritingPanel from './WritingPanel'
+import GraphPanel from './GraphPanel'
+import AgentPanel from './AgentPanel'
 
 const API = '/api'
 const MAX_BATCH_FILES = 20
@@ -176,6 +178,8 @@ export default function App() {
   const [libraryFiles, setLibraryFiles] = useState([])
   const [libraryEntries, setLibraryEntries] = useState([])
   const [writingOpen, setWritingOpen] = useState(false)
+  const [graphOpen, setGraphOpen] = useState(false)
+  const [agentOpen, setAgentOpen] = useState(false)
   const fileRef = useRef(null)
   const chatRef = useRef(null)
 
@@ -572,6 +576,12 @@ useEffect(() => {
           </button>
           <button className="nav-item" onClick={() => setWritingOpen(true)}>
             <Sparkles size={18} /> 写作辅助
+          </button>
+          <button className="nav-item" onClick={() => setGraphOpen(true)}>
+            <GitBranch size={18} /> 学术图谱
+          </button>
+          <button className="nav-item" onClick={() => setAgentOpen(true)}>
+            <Bot size={18} /> Agent 助手
           </button>
         </nav>
 
@@ -1131,6 +1141,31 @@ onClick={() => {
           <WritingPanel
             open={writingOpen}
             onClose={() => setWritingOpen(false)}
+          />
+
+          <GraphPanel
+            open={graphOpen}
+            onClose={() => setGraphOpen(false)}
+            onAsk={(title) => {
+              setGraphOpen(false)
+              setQuestion(`请总结《${title}》的核心贡献，并给出原文依据与页码。`)
+              setNotice('已把问题填进对话框，按发送即可提问。')
+            }}
+            onOpenPaper={(filename) => {
+              const paper = papers.find(item => item.name === filename)
+              if (paper) {
+                setGraphOpen(false)
+                setActivePaper(paper)
+                openStructure(paper)
+              } else {
+                setNotice(`《${filename}》不在当前会话的论文列表里，可在左侧「最近上传」里选择它再打开阅读器。`)
+              }
+            }}
+          />
+
+          <AgentPanel
+            open={agentOpen}
+            onClose={() => setAgentOpen(false)}
           />
 
           <footer className="page-footer">

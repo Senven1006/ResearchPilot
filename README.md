@@ -25,8 +25,8 @@
 | 翻译 | 划词翻译、按章节渐进翻译（读完一节点「继续翻译」）、中英双栏联动滚动；公式与文献保持原文 |
 | 写作 Copilot | 由 idea 生成 Abstract / Introduction / Related Work 框架（参考文献仅取自库内真实论文）、生成 Mermaid / Graphviz / TikZ / Matplotlib 拓扑图脚本、中→英学术翻译 |
 | 数据可视化 | CSV 列画像、统计表、折线 / 柱状 / 三维透视雷达图（SVG）、由数据统计量确定性生成的学术图注 |
-| 引用图谱 | 用 arXiv 编号与参考文献条目建库内引用边（NetworkX），算 PageRank / 入度 / 共被引，输出「基石论文」与图谱驱动的综述骨架（基石文献 → 方法演化 → 库内引用关系 → 研究缺口），全部为确定性规则、可复核 |
-| 工具注册表与 Agent | 把检索、图谱查询、arXiv 元数据、断言核验封装成 7 个带 JSON Schema 的工具（`GET /tools`），模型可自选调用（`POST /agent/ask`，最多 6 步，返回每一步的工具、参数与观察） |
+| 引用图谱 | 用 arXiv 编号与参考文献条目建库内引用边（NetworkX），算 PageRank / 入度 / 共被引，输出「基石论文」与图谱驱动的综述骨架（基石文献 → 方法演化 → 库内引用关系 → 研究缺口）；**前端「学术图谱」页**用 Canvas 自绘力导向网络：节点大小=PageRank、颜色分基石/普通/外部、支持悬停、点击详情、年份过滤与一键生成综述 |
+| 工具注册表与 Agent | 把检索、图谱查询、arXiv 元数据、断言核验封装成 7 个带 JSON Schema 的工具（`GET /tools`），模型可自选调用（`POST /agent/ask`，最多 6 步）；**前端「Agent 助手」页**展示工具清单、逐步执行轨迹（工具 / 参数 / 观察）与最终答案 |
 
 ---
 
@@ -90,16 +90,18 @@ ResearchPilot/
 │   ├── writing.py           # 无幻觉框架、拓扑图脚本、学术翻译
 │   ├── dataviz.py           # CSV 画像、SVG 图表、学术图注
 │   ├── citation_graph.py    # 库内引用边、PageRank、共被引、基石论文与综述骨架
-│   ├── tools.py             # 6 个带 JSON Schema 的工具 + 模型自选调用的有界循环
+│   ├── tools.py             # 7 个带 JSON Schema 的工具 + 模型自选调用的有界循环
 │   ├── fetch_arxiv_corpus.py # 下载并索引一批 arXiv 论文（建图/评测语料）
 │   ├── bench_long_document.py  # 长文档压测：切块 / 索引 / 分级加载 / 内存
 │   ├── tests/               # 离线接口用例（pytest）
 │   ├── requirements.txt     # 后端依赖清单
 │   └── .env.example         # 环境变量模板
 ├── frontend/
-│   ├── src/App.jsx          # 主界面：问答、上传、对比开关、核验展示
+│   ├── src/App.jsx          # 主界面：问答、上传、对比开关、核验展示、面板调度
 │   ├── src/StructurePanel.jsx  # 结构化阅读与双语对照面板
 │   ├── src/WritingPanel.jsx    # 写作 Copilot 面板
+│   ├── src/GraphPanel.jsx      # 学术图谱：Canvas 力导向引用网络、基石节点、一键综述
+│   ├── src/AgentPanel.jsx      # Agent 助手：工具清单、执行轨迹时间线、答案
 │   ├── src/precheck.js      # 上传前的批次内查重（同批多版本）
 │   ├── src/App.css / index.css
 │   ├── vite.config.js       # /api → 127.0.0.1:8000 代理
@@ -186,6 +188,8 @@ npm run dev                     # 默认 http://localhost:5173
 6. 侧栏论文列表里，每篇论文名右侧有一个下载图标（鼠标移上去才显示）→ 点它取回入库时留档的原始 PDF（见 §6 的 `/papers/file/{sha256}`）。
    `samples/training-log.csv` 是 12 行 × 6 列的训练日志（`epoch, phase, train_loss, val_loss, bleu, learning_rate`），上传后返回：折线「train_loss 随 epoch 下降 3.42 → 0.82（-76.0%），最陡区间 1 → 2」、柱状「warmup 2.86 / anneal 0.897，极差 1.96」、雷达「6 组记录 × 4 指标归一化对比」。列结构决定图表类型：单调数值列作横轴 → 折线；存在类别列 → 柱状；多数值列 → 雷达。
 7. 长文档鲁棒性（可选，约 90 秒）：拿一本 500 页以上的书跑一遍压测，验证切块、索引、分级加载与内存。
+8. 侧栏「学术图谱」→ 看库内引用网络：节点大小 = PageRank，紫色为基石文献，点击节点看被引次数与基石分；拖动/滚轮缩放，年份滑块过滤，右侧可一键生成综述骨架。
+9. 侧栏「Agent 助手」→ 输入「库里有哪几篇论文？其中哪篇被引最多？」→ 看它先调 `list_papers`、再调 `citation_graph`，每一步的工具、参数与观察都可展开核对。
 
    ```bat
    cd ResearchPilot\backend
@@ -248,14 +252,14 @@ npm run build
 
 ### 4.7 在线演示（公网部署）
 
-赛事要求提供可公网访问的地址，仓库已带单容器部署方案：`Dockerfile`（Node 构建前端 → Python 装后端 → 一个进程同时提供 API 与页面）+ `render.yaml`（Render 免费层 Blueprint）。分步指南与免费层限制见 [`docs/deploy-render.md`](docs/deploy-render.md)。
+赛事要求提供可公网访问的地址，当前在线演示跑在**阿里云 ECS（2 核 2 GiB，单容器）**：`http://114.55.81.188:8000`。部署方案是 `Dockerfile`（Node 构建前端 → Python 装后端 → 一个进程同时提供 API 与页面），`render.yaml` 作为备用蓝本保留。
 
 要点：
 
 - 前端请求统一走 `/api/*`，后端用中间件剥前缀转发，**同源、无需 CORS**，一套构建产物在本地 vite（代理）与线上单容器（改写）都能用
-- `DEMO_SEED=1`：空库自动灌入一篇"系统生成的示例论文"，评审打开即可提问（免费层磁盘是临时的，重启后自动重灌）
-- `MAX_PAGES=80`：免费实例 512 MB 内存，超限返回 413 而不是 OOM；百页级长文档请在本地跑 `backend/bench_long_document.py`
-- 免费层 15 分钟无访问休眠，首访 30–60 秒冷启动，评审期间建议用定时任务 ping `/health` 保活
+- `DEMO_SEED=1`：空库自动灌入一篇"系统生成的示例论文"，评审打开即可提问
+- `MAX_PAGES` **按部署档位取值**：默认 600（本机）、阿里云 2 核 2 GiB 线上 200、免费小内存实例（如 Render 512 MB）80；超限统一返回 413 而不是 OOM
+- 服务以 `--restart unless-stopped` 常驻，数据卷 `researchpilot-data:/data`；阿里云学生机 2 GiB 内存建议先加 2 GiB swap
 
 本地模拟线上运行方式（无需 Docker）：
 
@@ -279,7 +283,7 @@ $env:CHROMA_PATH="D:\ResearchPilot\data\deploy-test\chroma"
 | 变量 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
 | `DEEPSEEK_API_KEY` | 二选一 | 空 | 填了就走在线模式（无需 Ollama）；留空则必须让 Ollama 可用 |
-| `DEEPSEEK_MODEL` | 否 | `deepseek-flash` | 在线模型名 |
+| `DEEPSEEK_MODEL` | 否 | `deepseek-chat` | 在线模型名（兼容端点按其文档改） |
 | `DEEPSEEK_BASE_URL` | 否 | `https://api.deepseek.com` | 在线模型网关 |
 | `OLLAMA_BASE_URL` | 否 | `http://127.0.0.1:11434` | 本地模型服务地址；连不上会自动降级 |
 | `LOCAL_CHAT_MODEL` | 否 | `qwen2.5:7b` | 本地对话模型（未下载时自动改用在线模型） |
@@ -318,7 +322,7 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 
 | 分组 | 方法与路径 | 用途 |
 |---|---|---|
-| 基础 | `GET /health`、`GET /papers/status` | 健康检查、库内文件与单元统计（含原件可下载标记） |
+| 基础 | `GET /`、`GET /health`、`GET /papers/status`、`POST /chat` | 页面、健康检查、库内文件与单元统计（含原件可下载标记）、直连对话 |
 | 索引 | `POST /papers/index`、`POST /papers/batch-index` | 单篇 / 批量入库（`structure=true` 同步建结构化单元，同时留档原件） |
 | 原件 | `GET /papers/file/{sha256}` | 取回入库时留档的原始 PDF（sha256 为 64 位十六进制，缺失返回 404） |
 | 去重 | `POST /papers/duplicates/check-file`、`GET /papers/duplicates/check`、`POST /papers/duplicates/semantic-check` | 字节去重、arXiv 版本、正文语义比对 |
@@ -346,7 +350,8 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 10. 原件留档会额外占用磁盘（一份 PDF 存一份），目前没有自动清理策略，需要手动清 `data/papers/`。
 11. **长文档入库是同步请求**：541 页实测约 73 秒，期间 HTTP 连接一直占着，没有进度条与取消；后台任务队列还没做。单文档上限 600 页（公网小内存实例通过 `MAX_PAGES` 收紧）。
 12. **标题树在超大文档上会并节**：541 页的书有 181 节，但最大单节达 29 万字符（全书性章节），按节浏览的粒度会变粗；正文检索仍按单元进行，不受影响。
-13. **在线演示实例的内存受限**：Render 免费层 512 MB，`MAX_PAGES=80`；页面在休眠后首访需 30–60 秒冷启动，容器磁盘为临时存储（重启后索引清空，示例论文会自动重灌）。
+13. **在线演示实例的资源受限**：阿里云 ECS 2 核 2 GiB、`MAX_PAGES=200`，541 页教材在线上传不了（本地可跑）；若换成 512 MB 的免费实例，需把 `MAX_PAGES` 收到 80 并注意冷启动。
+17. **鉴权与限流**：默认不开令牌（单机/内网自用）；公网实例已可被任何人上传与提问，会消耗 API 额度，长期开放建议加限流与上传大小限制。
 14. **引用图谱的质量取决于参考文献切分**：双栏论文的参考文献有时会并成一大块（实测 21 篇语料里 23 条引用来自这种合并块），这类条目只用于连边、不生成单条文献节点；抽不到 arXiv 编号的条目按标题建外部节点，只参与共被引统计。
 15. **基石论文依赖库内规模**：图谱只在"已入库论文"之间建边，库越小结论越不稳；当前 21 篇语料里 Bahdanau（2014）被 5 篇引用、LayerNorm 被 3 篇引用，共被引强对只有 2 组。
 16. **评测范围有限**：gold set 36 题、单领域（21 篇 NLP/注意力论文）、单篇内提问，跨学科与跨论文问题未覆盖；哈希嵌入下 `verify_claims` 走 `numeric_only`，`supported_rate` 不适用；关键词定页会在关键词高频出现时放宽召回，因此 Recall 是偏乐观的上界。
@@ -371,6 +376,5 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 
 ## 9. 许可与致谢
 
-- 本项目依赖的开源组件许可证见各组件仓库：PyMuPDF、ChromaDB、FastAPI、RapidOCR-onnxruntime、React、Vite、lucide-react。
+- 本项目以 **MIT License** 开源（见 [`LICENSE`](LICENSE)）；依赖组件的许可证见各组件仓库：PyMuPDF、ChromaDB、FastAPI、RapidOCR-onnxruntime、React、Vite、lucide-react。
 - 使用 DeepSeek / Ollama 模型时请遵守对应服务条款；论文版权归原作者所有，本项目仅做本地解析与检索。
-- 仓库暂未附加开源许可证，如需开源请补充 `LICENSE`（例如 MIT / Apache-2.0）。
