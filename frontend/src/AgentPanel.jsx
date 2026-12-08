@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle, Bot, CheckCircle2, ChevronDown, ChevronRight, Loader2, Play, Wrench, X,
 } from 'lucide-react'
@@ -104,6 +104,7 @@ function StepItem({ step, index }) {
 }
 
 export default function AgentPanel({ open, onClose }) {
+  const overlayRef = useRef(null)
   const [question, setQuestion] = useState('库里有哪几篇论文？其中哪篇被引最多？')
   const [maxSteps, setMaxSteps] = useState(4)
   const [loading, setLoading] = useState(false)
@@ -122,6 +123,20 @@ export default function AgentPanel({ open, onClose }) {
       })
       .catch(err => setCatalogError(err.message || '工具清单加载失败'))
   }, [open, catalog])
+
+  useEffect(() => {
+    if (!open) return undefined
+    const overlay = overlayRef.current
+    if (!overlay) return undefined
+
+    // 面板里 Ctrl/⌘ + 滚轮 / 触控板捏合会缩放整个页面，这里直接拦掉，
+    // 面板内部仍可正常滚动（只有带修饰键的滚轮被阻止）。
+    const onWheel = (event) => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault()
+    }
+    overlay.addEventListener('wheel', onWheel, { passive: false })
+    return () => overlay.removeEventListener('wheel', onWheel)
+  }, [open])
 
   async function run() {
     const text = question.trim()
@@ -151,11 +166,14 @@ export default function AgentPanel({ open, onClose }) {
   if (!open) return null
 
   return (
-    <div style={{
-      position: 'fixed', inset: 0, background: 'rgba(24, 20, 60, 0.45)', zIndex: 99994,
-      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px',
-      overflowY: 'auto',
-    }}>
+    <div
+      ref={overlayRef}
+      style={{
+        position: 'fixed', inset: 0, background: 'rgba(24, 20, 60, 0.45)', zIndex: 99994,
+        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px',
+        overflowY: 'auto', overscrollBehavior: 'contain',
+      }}
+    >
       <div style={{
         background: '#fff', width: 'min(1080px, 96vw)', height: '90vh', borderRadius: '16px',
         boxShadow: '0 24px 60px rgba(20, 16, 60, 0.25)', display: 'flex', flexDirection: 'column',

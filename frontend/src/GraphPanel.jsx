@@ -38,6 +38,7 @@ function seedPositions(nodes, width, height) {
 
 export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
   const canvasRef = useRef(null)
+  const overlayRef = useRef(null)
   const wrapRef = useRef(null)
   const stateRef = useRef({ nodes: [], edges: [], view: { scale: 1, tx: 0, ty: 0 }, alpha: 0 })
   const dragRef = useRef(null)
@@ -330,18 +331,41 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
     setSelected(node ? { ...node } : null)
   }
 
-  function handleWheel(event) {
-    event.preventDefault()
+  // 浏览器的 Ctrl/⌘ + 滚轮会缩放整个页面，面板里必须拦下来：
+  // - canvas 上：滚轮 = 图谱缩放（用原生监听器，passive:false 才能 preventDefault；
+  //   React 的 onWheel 挂在 passive 监听上，拦不住默认行为）
+  // - 面板其余区域：Ctrl/⌘ + 滚轮直接吃掉，避免背后的主页面跟着缩放
+  useEffect(() => {
+    if (!open) return undefined
     const canvas = canvasRef.current
-    const rect = canvas.getBoundingClientRect()
-    const view = stateRef.current.view
-    const scale = Math.min(3, Math.max(0.35, view.scale * (event.deltaY > 0 ? 0.9 : 1.1)))
-    const px = event.clientX - rect.left
-    const py = event.clientY - rect.top
-    view.tx = px - ((px - view.tx) / view.scale) * scale
-    view.ty = py - ((py - view.ty) / view.scale) * scale
-    view.scale = scale
-  }
+    const overlay = overlayRef.current
+    if (!canvas || !overlay) return undefined
+
+    const onCanvasWheel = (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const rect = canvas.getBoundingClientRect()
+      const view = stateRef.current.view
+      const factor = Math.exp(-event.deltaY * 0.0015)
+      const scale = Math.min(3, Math.max(0.35, view.scale * factor))
+      const px = event.clientX - rect.left
+      const py = event.clientY - rect.top
+      view.tx = px - ((px - view.tx) / view.scale) * scale
+      view.ty = py - ((py - view.ty) / view.scale) * scale
+      view.scale = scale
+    }
+
+    const onOverlayWheel = (event) => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault()
+    }
+
+    canvas.addEventListener('wheel', onCanvasWheel, { passive: false })
+    overlay.addEventListener('wheel', onOverlayWheel, { passive: false })
+    return () => {
+      canvas.removeEventListener('wheel', onCanvasWheel)
+      overlay.removeEventListener('wheel', onOverlayWheel)
+    }
+  }, [open])
 
   async function makeOutline() {
     setOutlineLoading(true)
@@ -369,11 +393,14 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
   const hasGraph = (data?.network?.nodes?.length || 0) > 0
 
   return (
-    <div style={{
-      position: 'fixed', inset: 0, background: 'rgba(24, 20, 60, 0.45)', zIndex: 99993,
-      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px',
-      overflowY: 'auto',
-    }}>
+    <div
+      ref={overlayRef}
+      style={{
+        position: 'fixed', inset: 0, background: 'rgba(24, 20, 60, 0.45)', zIndex: 99993,
+        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px',
+        overflowY: 'auto', overscrollBehavior: 'contain',
+      }}
+    >
       <div style={{
         background: '#fff', width: 'min(1180px, 97vw)', height: '90vh', borderRadius: '16px',
         boxShadow: '0 24px 60px rgba(20, 16, 60, 0.25)', display: 'flex', flexDirection: 'column',
@@ -460,7 +487,6 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                 onMouseUp={handleMouseUp}
                 onMouseLeave={() => { dragRef.current = null; hoverRef.current = null; setHovered(null) }}
                 onClick={handleClick}
-                onWheel={handleWheel}
               />
               {!hasGraph && !loading && (
                 <div style={{

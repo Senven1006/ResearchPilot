@@ -183,6 +183,18 @@ export default function App() {
   const fileRef = useRef(null)
   const chatRef = useRef(null)
 
+  // 打开任意全屏面板时锁住背景滚动：否则滚轮/触控板会穿透到主页面，
+  // 让评委以为"面板一滚，整页都跟着动"。
+  useEffect(() => {
+    const anyOpen = graphOpen || agentOpen || writingOpen || structureOpen
+    if (!anyOpen) return undefined
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previous
+    }
+  }, [graphOpen, agentOpen, writingOpen, structureOpen])
+
   
 async function loadHealth() {
   try {
