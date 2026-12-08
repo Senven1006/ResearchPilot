@@ -12,9 +12,9 @@ import { apiFetch } from './api'
  */
 
 const STOP_REASON_TEXT = {
-  answered: '模型给出最终答案',
-  model_text: '模型没有走工具，直接回答了',
-  max_steps: '达到步数上限',
+  answered: '它自己给出了答案',
+  model_text: '没查资料，直接回答',
+  max_steps: '步数用完',
 }
 
 function pretty(value) {
@@ -48,7 +48,7 @@ function Observation({ value }) {
             cursor: 'pointer', padding: 0, marginTop: '4px',
           }}
         >
-          {open ? '收起' : '展开完整观察'}
+          {open ? '收起' : '展开完整内容'}
         </button>
       )}
     </div>
@@ -87,7 +87,7 @@ function StepItem({ step, index }) {
 
       {open && (
         <div style={{ marginTop: '8px' }}>
-          <div style={{ fontSize: '11.5px', color: '#8d87a8', marginBottom: '2px' }}>参数</div>
+          <div style={{ fontSize: '11.5px', color: '#8d87a8', marginBottom: '2px' }}>传了什么</div>
           <pre style={{
             margin: 0, background: '#fbfaff', border: '1px solid #f1eefb', borderRadius: '8px',
             padding: '8px 10px', fontSize: '11.5px', color: '#4a4566', whiteSpace: 'pre-wrap',
@@ -95,7 +95,7 @@ function StepItem({ step, index }) {
           }}>
             {pretty(step.arguments)}
           </pre>
-          <div style={{ fontSize: '11.5px', color: '#8d87a8', margin: '8px 0 0 0' }}>观察</div>
+          <div style={{ fontSize: '11.5px', color: '#8d87a8', margin: '8px 0 0 0' }}>拿回了什么</div>
           <Observation value={step.observation} />
         </div>
       )}
@@ -185,9 +185,9 @@ export default function AgentPanel({ open, onClose }) {
         }}>
           <Bot size={20} style={{ color: '#6c4bd8' }} />
           <div style={{ flex: 1 }}>
-            <div style={{ fontSize: '12px', color: '#7c6cff', fontWeight: 600 }}>Agent 助手</div>
+            <div style={{ fontSize: '12px', color: '#7c6cff', fontWeight: 600 }}>自动助手</div>
             <div style={{ fontSize: '16px', fontWeight: 700, color: '#241f4d' }}>
-              模型自选工具 · 每一步都可复核
+              自动挑工具干活 · 每一步都能点开看
             </div>
           </div>
           <button
@@ -207,7 +207,7 @@ export default function AgentPanel({ open, onClose }) {
         <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
           <div style={{ flex: 1, minWidth: 0, padding: '16px 18px', overflowY: 'auto', background: '#fbfaff' }}>
             <div style={{ fontSize: '12.5px', color: '#5b5478', marginBottom: '6px' }}>
-              它不会直接回答：先判断要不要调工具，调完再根据观察决定下一步。
+              它不会一上来就回答：先决定要不要查资料，查完再决定下一步。
             </div>
             <textarea
               value={question}
@@ -223,7 +223,7 @@ export default function AgentPanel({ open, onClose }) {
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '10px' }}>
               <label style={{ fontSize: '12.5px', color: '#5b5478', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                步数上限
+                最多试几步
                 <select
                   value={maxSteps}
                   onChange={event => setMaxSteps(Number(event.target.value))}
@@ -244,7 +244,7 @@ export default function AgentPanel({ open, onClose }) {
                 }}
               >
                 {loading ? <Loader2 size={15} className="spin" /> : <Play size={15} />}
-                {loading ? '执行中…' : '让 Agent 执行'}
+                {loading ? '执行中…' : '让它去做'}
               </button>
             </div>
 
@@ -261,14 +261,14 @@ export default function AgentPanel({ open, onClose }) {
               <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div style={{ border: '1px solid #eceaf8', borderRadius: '12px', padding: '14px 16px', background: '#fff' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                    <strong style={{ fontSize: '13px', color: '#241f4d' }}>最终答案</strong>
+                    <strong style={{ fontSize: '13px', color: '#241f4d' }}>答案</strong>
                     <span style={{
                       fontSize: '11px', color: '#4c3fd6', background: '#f0ecff', borderRadius: '999px',
                       padding: '2px 8px',
                     }}>
                       {STOP_REASON_TEXT[result.stopped_reason] || result.stopped_reason}
                     </span>
-                    <span style={{ fontSize: '11.5px', color: '#8d87a8' }}>{result.model || '本地模型'}</span>
+                    <span style={{ fontSize: '11.5px', color: '#8d87a8' }}>{result.model || '本机模型'}</span>
                   </div>
                   <div style={{ fontSize: '13px', color: '#2c274d', lineHeight: 1.85, whiteSpace: 'pre-wrap' }}>
                     {result.answer}
@@ -292,7 +292,7 @@ export default function AgentPanel({ open, onClose }) {
 
                 <div>
                   <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '8px' }}>
-                    执行轨迹（{result.steps?.length || 0} 步）
+                    每一步做了什么（{result.steps?.length || 0} 步）
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     {(result.steps || []).map((step, index) => (
@@ -314,7 +314,7 @@ export default function AgentPanel({ open, onClose }) {
             background: '#fff',
           }}>
             <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '8px' }}>
-              可调用的工具（{catalog?.count ?? '—'}）
+              它能用的工具（{catalog?.count ?? '—'}）
             </div>
             {catalogError && <div style={{ fontSize: '12px', color: '#a12b2b' }}>{catalogError}</div>}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -327,15 +327,14 @@ export default function AgentPanel({ open, onClose }) {
                     {tool.description}
                   </div>
                   <div style={{ fontSize: '11px', color: '#8d87a8', marginTop: '4px' }}>
-                    必填：{(tool.parameters?.required || []).join('、') || '无'}
+                    必填项：{(tool.parameters?.required || []).join('、') || '无'}
                   </div>
                 </div>
               ))}
               {!catalog && !catalogError && <div style={{ fontSize: '12px', color: '#8d87a8' }}>加载中…</div>}
             </div>
             <div style={{ marginTop: '12px', fontSize: '11.5px', color: '#8d87a8', lineHeight: 1.7 }}>
-              工具走统一的 JSON Schema 校验：未知参数、缺必填会被后端拒绝（400），执行结果统一带
-              <code style={{ margin: '0 3px' }}>ok</code>/<code style={{ margin: '0 3px' }}>elapsed_ms</code>。
+              每个工具的参数都有固定格式：乱传参数或漏填必填项会被直接拒绝；执行结果会带上「成功 / 失败」和耗时。
             </div>
           </aside>
         </div>

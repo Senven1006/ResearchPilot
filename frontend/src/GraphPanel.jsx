@@ -9,7 +9,7 @@ import { apiFetch } from './api'
  *   nodes: {node, label, kind, role, year, in_degree, pagerank, foundational_score, filename, arxiv_id}
  *   edges: {source, target, internal, from_blob}
  *
- * 交互：拖拽画布平移、滚轮缩放、悬停高亮、点击看详情、年份过滤、一键生成综述骨架。
+ * 交互：拖拽画布平移、滚轮缩放、悬停高亮、点击看详情、年份过滤、生成一份综述提纲。
  */
 
 const STATUS_STYLE = {
@@ -18,10 +18,16 @@ const STATUS_STYLE = {
   open: { color: '#4c3fd6', chip: '#f0ecff', bg: '#fbfaff' },
 }
 
+const STATUS_TEXT = {
+  solved_candidate: '可能已经有人做了',
+  partial: '可能做了一部分',
+  open: '还没人做',
+}
+
 const ROLE_STYLE = {
-  foundational: { color: '#6c4bd8', ring: '#b9a6ff', label: '基石文献' },
-  paper: { color: '#2f6feb', ring: '#a9c4ff', label: '库内论文' },
-  reference: { color: '#b8b2cf', ring: '#e2ddf5', label: '外部文献' },
+  foundational: { color: '#6c4bd8', ring: '#b9a6ff', label: '核心论文（被引最多）' },
+  paper: { color: '#2f6feb', ring: '#a9c4ff', label: '你库里的论文' },
+  reference: { color: '#b8b2cf', ring: '#e2ddf5', label: '库外被引论文' },
 }
 
 const REPULSION = 2600
@@ -440,9 +446,9 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
         }}>
           <GitBranch size={19} style={{ color: '#6c4bd8' }} />
           <div style={{ flex: 1 }}>
-            <div style={{ fontSize: '12px', color: '#7c6cff', fontWeight: 600 }}>学术图谱</div>
+            <div style={{ fontSize: '12px', color: '#7c6cff', fontWeight: 600 }}>引用关系图</div>
             <div style={{ fontSize: '16px', fontWeight: 700, color: '#241f4d' }}>
-              库内引用网络 · 基石文献 · 方法演化
+              论文谁引用了谁 · 哪几篇最关键 · 研究怎么一步步演进
             </div>
           </div>
           <button
@@ -479,14 +485,14 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
             }}>
               {loading ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <Loader2 size={14} className="spin" /> 计算 PageRank 与共被引…
+                  <Loader2 size={14} className="spin" /> 正在算谁更关键…
                 </span>
               ) : (
                 <>
-                  <span>论文 <strong>{stats.papers ?? 0}</strong></span>
-                  <span>引用边 <strong>{stats.edges ?? 0}</strong></span>
-                  <span>库内互引 <strong>{stats.internal_edges ?? 0}</strong></span>
-                  <span>强共被引 <strong>{stats.strong_co_citation_pairs ?? 0}</strong> 对</span>
+                  <span>论文 <strong>{stats.papers ?? 0}</strong> 篇</span>
+                  <span>引用关系 <strong>{stats.edges ?? 0}</strong> 条</span>
+                  <span>库里互相引用 <strong>{stats.internal_edges ?? 0}</strong> 条</span>
+                  <span>常被一起提到 <strong>{stats.strong_co_citation_pairs ?? 0}</strong> 对</span>
                   <span style={{ flex: 1 }} />
                   {years.length > 0 && (
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
@@ -537,7 +543,7 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                     {style.label}
                   </span>
                 ))}
-                <span style={{ color: '#9b95b5' }}>节点大小 = PageRank</span>
+                <span style={{ color: '#9b95b5' }}>圆点越大 = 这篇越关键</span>
               </div>
             </div>
           </div>
@@ -561,8 +567,8 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                   {selected.label}
                 </div>
                 <div style={{ marginTop: '8px', fontSize: '12.5px', color: '#5b5478', lineHeight: 1.9 }}>
-                  <div>被引 <strong>{selected.in_degree ?? 0}</strong> 次 · PageRank <strong>{(selected.pagerank ?? 0).toFixed(5)}</strong></div>
-                  <div>基石分 <strong>{(selected.foundational_score ?? 0).toFixed(3)}</strong>{selected.year ? ` · ${selected.year} 年` : ''}</div>
+                  <div>被引用 <strong>{selected.in_degree ?? 0}</strong> 次 · 关键度 <strong>{(selected.pagerank ?? 0).toFixed(2)}</strong></div>
+                  <div>核心程度 <strong>{(selected.foundational_score ?? 0).toFixed(2)}</strong>{selected.year ? ` · ${selected.year} 年` : ''}</div>
                   {selected.arxiv_id && <div>arXiv <strong>{selected.arxiv_id}</strong></div>}
                 </div>
                 <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
@@ -594,13 +600,13 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
               </div>
             ) : (
               <div style={{ fontSize: '12.5px', color: '#8d87a8', lineHeight: 1.8 }}>
-                点击任意节点查看它的被引次数、PageRank 与基石分；节点越大表示在图里越"中心"。
+                点任意一个圆点，就能看它被引用了多少次、有多关键；圆点越大，说明这篇论文在图里越核心。
               </div>
             )}
 
             <div style={{ borderTop: '1px solid #f1eefb', paddingTop: '12px' }}>
               <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '8px' }}>
-                基石文献 Top {foundational.length}
+                核心论文 Top {foundational.length}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 {foundational.slice(0, 6).map((item, index) => (
@@ -622,13 +628,13 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                     <span style={{ color: '#8d87a8' }}> · 被引 {item.in_degree}</span>
                   </button>
                 ))}
-                {!foundational.length && <span style={{ fontSize: '12px', color: '#8d87a8' }}>暂无可排序的基石文献。</span>}
+                {!foundational.length && <span style={{ fontSize: '12px', color: '#8d87a8' }}>还没有可排序的核心论文。</span>}
               </div>
             </div>
 
             <div style={{ borderTop: '1px solid #f1eefb', paddingTop: '12px' }}>
               <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '8px' }}>
-                一键生成综述骨架
+                生成一份综述提纲
               </div>
               <input
                 value={topic}
@@ -649,7 +655,7 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                   cursor: outlineLoading ? 'default' : 'pointer', opacity: outlineLoading ? 0.7 : 1,
                 }}
               >
-                {outlineLoading ? '生成中…' : '生成综述骨架'}
+                {outlineLoading ? '生成中…' : '生成综述提纲'}
               </button>
 
               {outline && (
@@ -677,10 +683,10 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
 
             <div style={{ borderTop: '1px solid #f1eefb', paddingTop: '12px' }}>
               <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '6px' }}>
-                研究前沿（Future Work）
+                论文自己说的「以后要做什么」
               </div>
               <div style={{ fontSize: '11.5px', color: '#8d87a8', lineHeight: 1.6, marginBottom: '8px' }}>
-                从 Future Work / Conclusion 抽 idea（引文逐字校验），再对照更晚的库内论文判断是否已被解决。
+                从论文的「未来工作 / 结论」里抽出想做的事（每句都能在原文里逐字找到），再看后来入库的论文有没有把它做掉。
               </div>
               <button
                 type="button"
@@ -692,7 +698,7 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                   opacity: futureLoading ? 0.7 : 1,
                 }}
               >
-                {futureLoading ? '抽取中…' : '抽取未来工作'}
+                {futureLoading ? '正在找…' : '看看还有哪些没做'}
               </button>
 
               {futureError && (
@@ -702,7 +708,7 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
               {future && (
                 <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div style={{ fontSize: '11.5px', color: '#8d87a8' }}>
-                    共 {future.count} 条 · 抽取方式：{future.method === 'llm+verbatim-check' ? '模型归纳 + 逐字校验' : '确定性规则'}
+                    共 {future.count} 条 · 提取方式：{future.method === 'llm+verbatim-check' ? '模型归纳（引文逐字核对）' : '按规则抽取'}
                   </div>
                   {(future.ideas || []).slice(0, 8).map((idea, index) => (
                     <div key={index} style={{
@@ -718,10 +724,10 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                           color: STATUS_STYLE[idea.status]?.color || '#5b5478',
                           background: STATUS_STYLE[idea.status]?.chip || '#f4f2ff',
                         }}>
-                          {idea.status_label}
+                          {STATUS_TEXT[idea.status] || idea.status_label}
                         </span>
                         <span style={{ fontSize: '10.5px', color: '#8d87a8' }}>
-                          {idea.paper} · p{idea.page || '?'}{idea.mentions > 1 ? ` · ${idea.mentions} 篇提到` : ''}
+                          {idea.paper} · p{idea.page || '?'}{idea.mentions > 1 ? ` · ${idea.mentions} 篇都提到` : ''}
                         </span>
                       </div>
                       <div style={{ marginTop: '4px', fontSize: '11px', color: '#6b6488', lineHeight: 1.55 }}>
@@ -745,7 +751,7 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
           }}>
             <div style={{ fontWeight: 600 }}>{hovered.data.label}</div>
             <div style={{ opacity: 0.8 }}>
-              被引 {hovered.data.in_degree} · PR {hovered.data.pagerank.toFixed(5)}
+              被引 {hovered.data.in_degree} 次 · 关键度 {hovered.data.pagerank.toFixed(2)}
               {hovered.data.year ? ` · ${hovered.data.year}` : ''}
             </div>
           </div>

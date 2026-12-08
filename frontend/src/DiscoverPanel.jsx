@@ -112,7 +112,7 @@ function FeedCard({ item, onVote }) {
             rel="noreferrer"
             style={{ fontSize: '12px', color: '#1f8a5f', display: 'inline-flex', gap: '3px', alignItems: 'center' }}
           >
-            <ArrowUpToLine size={12} /> 开源代码
+            <ArrowUpToLine size={12} /> 有开源代码
           </a>
         )}
         <a
@@ -322,9 +322,9 @@ export default function DiscoverPanel({ open, onClose }) {
         }}>
           <Compass size={20} style={{ color: '#6c4bd8' }} />
           <div style={{ flex: 1 }}>
-            <div style={{ fontSize: '12px', color: '#7c6cff', fontWeight: 600 }}>论文发现</div>
+            <div style={{ fontSize: '12px', color: '#7c6cff', fontWeight: 600 }}>找新论文</div>
             <div style={{ fontSize: '16px', fontWeight: 700, color: '#241f4d' }}>
-              arXiv 追踪 · 相关性推荐 · 引用含金量 · 智能下钻
+              追新论文 · 按你的库推荐 · 引用是不是真用了 · 顺着参考文献找原文
             </div>
           </div>
           <button
@@ -338,7 +338,7 @@ export default function DiscoverPanel({ open, onClose }) {
             }}
           >
             {refreshing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-            {refreshing ? '抓取中…' : '抓取最新'}
+            {refreshing ? '拉取中…' : '拉取最新论文'}
           </button>
           <button
             type="button"
@@ -361,7 +361,7 @@ export default function DiscoverPanel({ open, onClose }) {
               borderBottom: '1px solid #eceaf8', fontSize: '12.5px', flexWrap: 'wrap',
             }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#5b5478' }}>
-                分类
+                方向
                 <input
                   value={categories}
                   onChange={event => setCategories(event.target.value)}
@@ -387,7 +387,7 @@ export default function DiscoverPanel({ open, onClose }) {
               <span style={{ flex: 1 }} />
               {feed?.stats && (
                 <span style={{ color: '#8d87a8' }}>
-                  累计 {feed.stats.items} 篇 · 赞 {feed.stats.upvotes} · 踩 {feed.stats.downvotes}
+                  已收 {feed.stats.items} 篇 · 赞 {feed.stats.upvotes} · 踩 {feed.stats.downvotes}
                 </span>
               )}
             </div>
@@ -411,8 +411,8 @@ export default function DiscoverPanel({ open, onClose }) {
                   fontSize: '12.5px', color: '#8d87a8', lineHeight: 1.8,
                   border: '1px dashed #e4e0f4', borderRadius: '12px', padding: '18px',
                 }}>
-                  还没有推荐。点右上角「抓取最新」从 arXiv 拉一批（需要外网）；
-                  抓到的论文会按「与库内论文的相关性 + 时效 + 是否有代码」排序。
+                  还没有推荐。点右上角「拉取最新论文」从 arXiv 拿一批（需要外网）；
+                  拿到后会按「像不像你库里的方向 + 新不新 + 有没有开源代码」排好序。
                 </div>
               )}
               {(feed?.items || []).map(item => (
@@ -426,10 +426,10 @@ export default function DiscoverPanel({ open, onClose }) {
             overflowY: 'auto', background: '#fff',
           }}>
             <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '6px' }}>
-              智能下钻
+              顺着参考文献找原文
             </div>
             <div style={{ fontSize: '11.5px', color: '#8d87a8', lineHeight: 1.7, marginBottom: '8px' }}>
-              选一篇库内论文，按它的参考文献标题去 arXiv 找原文；相似度达阈值才标命中，确认后入库。
+              选一篇你库里的论文，按它引用的文献标题去 arXiv 找原文；相似度够高才算找到，你确认后才会下载入库。
             </div>
 
             <select
@@ -446,7 +446,7 @@ export default function DiscoverPanel({ open, onClose }) {
 
             <div style={{ display: 'flex', gap: '8px', marginTop: '8px', alignItems: 'center' }}>
               <label style={{ fontSize: '12px', color: '#5b5478', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                条数
+                找几条
                 <select
                   value={maxRefs}
                   onChange={event => setMaxRefs(Number(event.target.value))}
@@ -465,7 +465,7 @@ export default function DiscoverPanel({ open, onClose }) {
                   borderRadius: '9px', padding: '6px 10px', fontSize: '12px', cursor: 'pointer',
                 }}
               >
-                {busy === 'quality' ? '统计中…' : '看引用含金量'}
+                {busy === 'quality' ? '统计中…' : '看引用质量'}
               </button>
               <button
                 type="button"
@@ -485,11 +485,11 @@ export default function DiscoverPanel({ open, onClose }) {
             {quality && (
               <div style={{ marginTop: '12px', border: '1px solid #f1eefb', borderRadius: '10px', padding: '10px 11px' }}>
                 <div style={{ fontSize: '12px', color: '#241f4d', fontWeight: 600, marginBottom: '5px' }}>
-                  引用含金量（共 {quality.reference_count} 条）
+                  引用质量（共 {quality.reference_count} 条）
                 </div>
                 <div style={{ fontSize: '11.5px', color: '#5b5478', lineHeight: 1.8 }}>
-                  核心 {quality.counts.core} · 一般 {quality.counts.normal} ·
-                  应付式 {quality.counts.perfunctory} · 未被正文引用 {quality.counts.uncited}
+                  真用了 {quality.counts.core} · 一般 {quality.counts.normal} ·
+                  可能是凑数 {quality.counts.perfunctory} · 正文没提 {quality.counts.uncited}
                 </div>
                 <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   {(quality.items || []).filter(item => item.level === 'core').slice(0, 4).map(item => (
@@ -504,7 +504,7 @@ export default function DiscoverPanel({ open, onClose }) {
             {drill && (
               <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={{ fontSize: '12px', color: '#241f4d', fontWeight: 600 }}>
-                  参考文献原文（阈值 {drill.threshold}）
+                  参考文献原文（相似度门槛 {drill.threshold}）
                 </div>
                 {(drill.results || []).map(item => {
                   const candidates = item.best ? [item.best] : item.candidates || []
@@ -516,9 +516,9 @@ export default function DiscoverPanel({ open, onClose }) {
                         [{item.number}] {item.title.slice(0, 70)}
                       </div>
                       <div style={{ marginTop: '4px', fontSize: '11.5px' }}>
-                        {item.status === 'matched' && <span style={{ color: '#1f8a5f' }}>命中 · 相似度 {candidates[0]?.similarity}</span>}
-                        {item.status === 'known' && <span style={{ color: '#4c3fd6' }}>已有 arXiv 编号</span>}
-                        {item.status === 'not_found' && <span style={{ color: '#a15c00' }}>未找到：{item.reason}</span>}
+                        {item.status === 'matched' && <span style={{ color: '#1f8a5f' }}>找到了 · 相似度 {candidates[0]?.similarity}</span>}
+                        {item.status === 'known' && <span style={{ color: '#4c3fd6' }}>这条已有 arXiv 编号</span>}
+                        {item.status === 'not_found' && <span style={{ color: '#a15c00' }}>没找到：{item.reason}</span>}
                       </div>
                       {candidates.length > 0 && (
                         <div style={{ display: 'flex', gap: '6px', marginTop: '6px', alignItems: 'center' }}>
@@ -535,7 +535,7 @@ export default function DiscoverPanel({ open, onClose }) {
                               cursor: 'pointer',
                             }}
                           >
-                            {busy === candidates[0].arxiv_id ? '下载中…' : '下载入库'}
+                            {busy === candidates[0].arxiv_id ? '下载中…' : '下载并入库'}
                           </button>
                         </div>
                       )}

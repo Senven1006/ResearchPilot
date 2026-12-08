@@ -390,9 +390,9 @@ export default function WritingPanel({ open, onClose }) {
           flexShrink: 0,
         }}>
           <div style={{ flex: 1 }}>
-            <div style={{ fontSize: '12px', color: '#7c6cff', fontWeight: 600 }}>写作 Copilot</div>
+            <div style={{ fontSize: '12px', color: '#7c6cff', fontWeight: 600 }}>写作助手</div>
             <div style={{ fontSize: '16px', fontWeight: 700, color: '#241f4d' }}>
-              无幻觉框架 · 数据图表 · 学术翻译
+              只引用真实论文的框架 · 数据图表 · 中译英
             </div>
           </div>
           <button

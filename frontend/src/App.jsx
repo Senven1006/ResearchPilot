@@ -26,7 +26,7 @@ function formatSemanticWarning(file, data) {
   const percent = Math.round((best.content_similarity ?? 0) * 1000) / 10
   const pages = (best.changed_pages || []).slice(0, 6).join('、')
   const lines = [
-    `【${file.name}】与已入库 ${best.filename}（v${best.version || '未知'}）正文语义相似度 ${percent}%`,
+    `【${file.name}】与已入库 ${best.filename}（v${best.version || '未知'}）正文相似度 ${percent}%`,
     `  新增 ${best.added_count} 句 / 删除 ${best.removed_count} 句` +
       (pages ? `，变化涉及第 ${pages} 页` : ''),
     `  判定：${best.verdict_label || '需人工确认'}`,
@@ -42,11 +42,11 @@ function formatSemanticWarning(file, data) {
 }
 
 const VERDICT_STYLES = {
-  supported: { label: '已核验', background: '#e8f8ef', color: '#177a45' },
-  weak: { label: '弱支持', background: '#fff5e5', color: '#9a6100' },
-  unsupported: { label: '未支持', background: '#fff0f0', color: '#a12b2b' },
-  no_citation: { label: '无引用', background: '#f3f4f6', color: '#4b5563' },
-  unverified: { label: '未核验', background: '#eef4ff', color: '#1d4ed8' },
+  supported: { label: '有原文支持', background: '#e8f8ef', color: '#177a45' },
+  weak: { label: '只有部分支持', background: '#fff5e5', color: '#9a6100' },
+  unsupported: { label: '原文里找不到', background: '#fff0f0', color: '#a12b2b' },
+  no_citation: { label: '没标页码', background: '#f3f4f6', color: '#4b5563' },
+  unverified: { label: '还没核对', background: '#eef4ff', color: '#1d4ed8' },
 }
 
 function VerificationBlock({ verification, abstained, coverage, generationError }) {
@@ -65,12 +65,12 @@ function VerificationBlock({ verification, abstained, coverage, generationError 
     <div className="sources" style={{ marginTop: '10px' }}>
       <div className="sources-heading">
         <ShieldCheck size={16} />
-        <strong>抗幻觉核验</strong>
+        <strong>回答有没有原文依据</strong>
         {grounding.total > 0 && (
           <span className="sources-count">
             {numericOnly
-              ? `离线模式 · 仅数字核验 · 共 ${grounding.total} 条断言`
-              : `支持度 ${score ?? 0}% · 共 ${grounding.total} 条断言`}
+              ? `离线模式 · 只核对数字 · 共 ${grounding.total} 句话`
+              : `原文支持度 ${score ?? 0}% · 共 ${grounding.total} 句话`}
           </span>
         )}
       </div>
@@ -85,8 +85,8 @@ function VerificationBlock({ verification, abstained, coverage, generationError 
           fontSize: '12px',
           lineHeight: 1.6,
         }}>
-          当前未启用 Ollama 语义嵌入，核验只检查数字与引用编号是否出现在证据中；
-          语义支持度需要启动 Ollama 并重新索引后才会给出。
+          当前没有开启本地语义模型，所以只核对「数字和引用编号有没有出现在原文里」；
+          更细的语义支持度要启动 Ollama 并重新入库后才会给出。
         </div>
       )}
 
@@ -589,16 +589,16 @@ useEffect(() => {
             <FolderOpen size={18} /> 论文资料库
           </button>
           <button className="nav-item" onClick={() => setWritingOpen(true)}>
-            <Sparkles size={18} /> 写作辅助
+            <Sparkles size={18} /> 写作助手
           </button>
           <button className="nav-item" onClick={() => setGraphOpen(true)}>
-            <GitBranch size={18} /> 学术图谱
+            <GitBranch size={18} /> 引用关系图
           </button>
           <button className="nav-item" onClick={() => setAgentOpen(true)}>
-            <Bot size={18} /> Agent 助手
+            <Bot size={18} /> 自动助手
           </button>
           <button className="nav-item" onClick={() => setDiscoverOpen(true)}>
-            <Compass size={18} /> 论文发现
+            <Compass size={18} /> 找新论文
           </button>
         </nav>
 
@@ -1052,7 +1052,7 @@ onClick={() => {
                 <div className="divider" />
                 <div className="capability-row"><span>论文检索</span><span className="capability-enabled">已接入</span></div>
                 <div className="capability-row"><span>持久化知识库</span><span className="capability-enabled">已接入</span></div>
-                <div className="capability-row"><span>版本语义查重</span><span className="capability-enabled">已接入</span></div>
+                <div className="capability-row"><span>版本查重</span><span className="capability-enabled">已接入</span></div>
                 <div className="capability-row"><span>结构化解析</span><span className="capability-enabled">已接入</span></div>
               </section>
 
@@ -1192,7 +1192,7 @@ onClick={() => {
 
           <footer className="page-footer">
             <span>ResearchPilot · AI Research Workspace</span>
-            <span>回答应结合论文原文核验</span>
+            <span>每条回答都能追溯到论文原文</span>
           </footer>
         </section>
       </main>
