@@ -20,7 +20,12 @@ from pydantic import BaseModel, Field
 
 import citation_graph
 import dataviz
+import db
+import drilldown
 import embedding
+import feed as feed_scoring
+import arxiv_tracker
+import citation_quality
 import tools
 from demo_seed import DEMO_FILENAME, build_demo_pdf
 from pdf_structure import StructureParser
@@ -83,6 +88,8 @@ FIGURES_DIR = DATA_DIR / "figures"
 TRANSLATIONS_DIR = DATA_DIR / "translated"
 CHARTS_DIR = DATA_DIR / "charts"
 PAPERS_DIR = DATA_DIR / "papers"
+FEED_DB_PATH = DATA_DIR / "feed.db"
+db.configure(FEED_DB_PATH)
 MAX_OCR_PAGES = 20
 UNIT_COLLECTION_NAME = "paper_units"
 EVIDENCE_MAX_CHARS = 1400
@@ -2091,6 +2098,189 @@ async def dataviz_chart(stem: str, name: str):
     return FileResponse(path, media_type="image/svg+xml")
 
 
+# ------------------------------------------------- 论文发现（arXiv 追踪 / 推荐 / 下钻）
+
+DEFAULT_FEED_CATEGORIES = ["cs.CL", "cs.LG"]
+
+
+class FeedRefreshRequest(BaseModel):
+    categories: list[str] = Field(default_factory=lambda: list(DEFAULT_FEED_CATEGORIES))
+    query: str = ""
+    max_results: int = Field(default=40, ge=1, le=100)
+
+
+class FeedVoteRequest(BaseModel):
+    vote: int = Field(description="1=感兴趣，-1=不感兴趣，0=取消")
+    reason: str = ""
+
+
+class DrillDownRequest(BaseModel):
+    filename: str = Field(min_length=1)
+    max_refs: int = Field(default=5, ge=1, le=8)
+
+
+class DrillDownImportRequest(BaseModel):
+    arxiv_id: str
+
+
+def _library_docs() -> list[dict]:
+    """库内论文的标题 + 摘要，作为推荐相关性的参照。"""
+    return [
+        {"title": paper.title, "abstract": paper.abstract}
+        for paper in citation_graph.load_papers(PARSED_DIR)
+    ]
+
+
+def _parsed_entry(filename: str) -> dict | None:
+    """按文件名找到对应的解析缓存。"""
+    if not PARSED_DIR.exists():
+        return None
+    for path in PARSED_DIR.glob("*.json"):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if payload.get("filename") == filename:
+            return payload
+    return None
+
+
+def _references_for(filename: str) -> list[dict]:
+    payload = _parsed_entry(filename)
+    if not payload:
+        return []
+    entries = ((payload.get("references") or {}).get("entries")) or []
+    references = []
+    for index, entry in enumerate(entries, start=1):
+        raw = entry.get("raw") or ""
+        references.append({
+            "id": entry.get("id") or f"ref-{index}",
+            "label": citation_graph.reference_label(raw),
+            "year": entry.get("year"),
+            "arxiv_id": citation_graph.extract_reference_arxiv_id(raw),
+        })
+    return references
+
+
+@app.post("/feed/refresh")
+async def feed_refresh(request: FeedRefreshRequest):
+    """拉一批 arXiv 新论文进 feed（分类订阅或关键词检索）。"""
+    try:
+        if request.query.strip():
+            items = await arxiv_tracker.fetch_by_query(request.query, request.max_results)
+        else:
+            items = await arxiv_tracker.fetch_recent(request.categories, request.max_results)
+    except arxiv_tracker.ArxivError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    stored = db.upsert_items(items)
+    return {
+        "fetched": len(items),
+        "stored": stored,
+        "stats": db.stats(),
+        "query": request.query.strip() or " OR ".join(
+            f"cat:{item}" for item in request.categories
+        ),
+    }
+
+
+@app.get("/feed")
+async def feed_list(limit: int = Query(20, ge=1, le=100)):
+    """按"相关性 / 时效 / 代码"给 feed 打分并附可解释理由。"""
+    await embedding.detect()
+    items = db.list_items(limit)
+    scored = await feed_scoring.score_items(items, _library_docs(), db.votes())
+    return {
+        "count": len(scored),
+        "items": scored,
+        "stats": db.stats(),
+        "weights": feed_scoring.WEIGHTS,
+        "note": "S = 0.50×相关性 + 0.30×时效 + 0.20×代码；点赞 +0.15、踩 −0.25。",
+    }
+
+
+@app.post("/feed/{arxiv_id}/vote")
+async def feed_vote(arxiv_id: str, request: FeedVoteRequest):
+    """点赞 / 踩：写入 SQLite，下次刷新时影响排序。"""
+    if db.get_item(arxiv_id) is None:
+        raise HTTPException(status_code=404, detail="feed 里没有这篇论文，请先刷新。")
+    result = db.set_vote(arxiv_id, request.vote, request.reason)
+    return {**result, "stats": db.stats()}
+
+
+@app.get("/papers/reference-quality")
+async def paper_reference_quality(filename: str = Query(..., min_length=1)):
+    """引用含金量：每条参考文献是核心 / 一般 / 应付式 / 未被正文引用。"""
+    await embedding.detect()
+    references = _references_for(filename)
+    if not references:
+        raise HTTPException(status_code=400, detail=f"没有找到《{filename}》的参考文献。")
+    units = load_units([filename])
+    return {"filename": filename, **citation_quality.reference_quality(units, references)}
+
+
+@app.post("/papers/drilldown")
+async def paper_drilldown(request: DrillDownRequest):
+    """拿这篇论文的核心参考文献标题去 arXiv 找原文，命中项需人工确认。"""
+    references = _references_for(request.filename)
+    if not references:
+        raise HTTPException(status_code=400, detail=f"没有找到《{request.filename}》的参考文献。")
+
+    await embedding.detect()
+    units = load_units([request.filename])
+    quality = citation_quality.reference_quality(units, references)
+    ordered = sorted(
+        quality["items"],
+        key=lambda item: (item["level"] != "core", -item["score"], item["number"]),
+    )[: request.max_refs]
+
+    picked = [
+        {
+            "number": item["number"],
+            "label": item["label"],
+            "year": item["year"],
+            "arxiv_id": item["arxiv_id"],
+        }
+        for item in ordered
+    ]
+    matches = await drilldown.match_references(picked, limit=request.max_refs)
+    return {
+        "filename": request.filename,
+        "considered": len(picked),
+        "threshold": drilldown.DEFAULT_THRESHOLD,
+        "results": matches,
+        "note": "只有相似度达阈值的才标 matched；未命中明确写原因，不会硬凑。",
+    }
+
+
+@app.post("/papers/drilldown/import")
+async def paper_drilldown_import(request: DrillDownImportRequest):
+    """用户确认后下载并入库（走现有解析 / 索引 / 留档管线）。"""
+    if not re.fullmatch(r"\d{4}\.\d{4,5}(v\d+)?", request.arxiv_id or ""):
+        raise HTTPException(status_code=400, detail="arxiv_id 形如 1706.03762 或 1706.03762v7")
+
+    url = f"https://export.arxiv.org/pdf/{request.arxiv_id}"
+    try:
+        async with httpx.AsyncClient(timeout=120, headers={"User-Agent": "ResearchPilot/0.6"}) as client:
+            response = await client.get(url, follow_redirects=True)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"下载失败：{exc}") from exc
+
+    if response.status_code != 200 or not response.content.startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"下载失败：HTTP {response.status_code}（{len(response.content)} 字节）",
+        )
+
+    filename = f"{request.arxiv_id}.pdf" if re.search(r"v\d+$", request.arxiv_id) else f"{request.arxiv_id}v1.pdf"
+    try:
+        result = await index_one_pdf(response.content, filename, with_units=True)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"入库失败：{exc}") from exc
+
+    return {"arxiv_id": request.arxiv_id, "filename": filename, "indexed": result}
+
+
 # ------------------------------------------------------------ 工具注册表与 Agent
 
 
@@ -2189,7 +2379,12 @@ def graph_review(request: GraphReviewRequest):
 
 @app.on_event("startup")
 async def seed_demo_library():
-    """空库 + 演示模式时灌入一篇示例论文，让评审打开即可提问。"""
+    """建订阅表；空库 + 演示模式时灌入一篇示例论文，让评审打开即可提问。"""
+    try:
+        db.init_db()
+    except Exception as exc:  # noqa: BLE001  建表失败不应阻塞启动
+        print("feed 数据库初始化失败：", exc)
+
     if not DEMO_SEED:
         return
     try:

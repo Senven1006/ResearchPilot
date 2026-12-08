@@ -246,7 +246,7 @@ def _arxiv_cache_path(arxiv_id: str) -> Path:
 
 
 async def _fetch_arxiv_xml(arxiv_id: str) -> str:
-    url = "http://export.arxiv.org/api/query"
+    url = "https://export.arxiv.org/api/query"
     async with httpx.AsyncClient(timeout=25, headers={"User-Agent": "ResearchPilot/0.6"}) as client:
         response = await client.get(url, params={"id_list": arxiv_id, "max_results": 1})
     response.raise_for_status()

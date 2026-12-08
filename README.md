@@ -26,6 +26,7 @@
 | 写作 Copilot | 由 idea 生成 Abstract / Introduction / Related Work 框架（参考文献仅取自库内真实论文）、生成 Mermaid / Graphviz / TikZ / Matplotlib 拓扑图脚本、中→英学术翻译 |
 | 数据可视化 | CSV 列画像、统计表、折线 / 柱状 / 三维透视雷达图（SVG）、由数据统计量确定性生成的学术图注 |
 | 引用图谱 | 用 arXiv 编号与参考文献条目建库内引用边（NetworkX），算 PageRank / 入度 / 共被引，输出「基石论文」与图谱驱动的综述骨架（基石文献 → 方法演化 → 库内引用关系 → 研究缺口）；**前端「学术图谱」页**用 Canvas 自绘力导向网络：节点大小=PageRank、颜色分基石/普通/外部、支持悬停、点击详情、年份过滤与一键生成综述 |
+| 论文发现 | arXiv 分类/关键词抓取（SQLite 存储）、按「相关性 + 时效 + 开源代码」打分的推荐（附确定性理由）、点赞/踩反馈、引用含金量四档评分（核心/一般/应付式/未被正文引用）、按参考文献标题检索 arXiv 的下钻（命中需确认才入库，未命中明确标注） |
 | 工具注册表与 Agent | 把检索、图谱查询、arXiv 元数据、断言核验封装成 7 个带 JSON Schema 的工具（`GET /tools`），模型可自选调用（`POST /agent/ask`，最多 6 步）；**前端「Agent 助手」页**展示工具清单、逐步执行轨迹（工具 / 参数 / 观察）与最终答案 |
 
 ---
@@ -90,6 +91,11 @@ ResearchPilot/
 │   ├── writing.py           # 无幻觉框架、拓扑图脚本、学术翻译
 │   ├── dataviz.py           # CSV 画像、SVG 图表、学术图注
 │   ├── citation_graph.py    # 库内引用边、PageRank、共被引、基石论文与综述骨架
+│   ├── arxiv_tracker.py     # arXiv 分类/关键词抓取（Atom 解析）
+│   ├── feed.py              # 推荐打分：相关性 / 时效 / 代码 + 反馈调权
+│   ├── citation_quality.py  # 引用含金量：核心 / 一般 / 应付式 / 未被引用
+│   ├── drilldown.py         # 按参考文献标题检索 arXiv + 模糊匹配
+│   ├── db.py                # SQLite：feed 条目与点赞/踩
 │   ├── tools.py             # 7 个带 JSON Schema 的工具 + 模型自选调用的有界循环
 │   ├── fetch_arxiv_corpus.py # 下载并索引一批 arXiv 论文（建图/评测语料）
 │   ├── bench_long_document.py  # 长文档压测：切块 / 索引 / 分级加载 / 内存
@@ -102,6 +108,7 @@ ResearchPilot/
 │   ├── src/WritingPanel.jsx    # 写作 Copilot 面板
 │   ├── src/GraphPanel.jsx      # 学术图谱：Canvas 力导向引用网络、基石节点、一键综述
 │   ├── src/AgentPanel.jsx      # Agent 助手：工具清单、执行轨迹时间线、答案
+│   ├── src/DiscoverPanel.jsx   # 论文发现：推荐列表、点赞踩、引用含金量、下钻入库
 │   ├── src/precheck.js      # 上传前的批次内查重（同批多版本）
 │   ├── src/App.css / index.css
 │   ├── vite.config.js       # /api → 127.0.0.1:8000 代理
@@ -216,7 +223,7 @@ npm run dev                     # 默认 http://localhost:5173
 ```bash
 cd ResearchPilot/backend
 pip install -r requirements-dev.txt      # 含 pytest
-python -m pytest                         # 42 个用例，约 4.2 秒
+python -m pytest                         # 59 个用例，约 4.4 秒
 ```
 
 覆盖范围：健康检查与降级后端、结构化解析（标题树 / 参考文献切分）、入库与原件留档、内容级去重、问答证据与断言核验（含刻意答错数字被标出）、划词翻译与缓存、分章节翻译的缓存命中、CSV 图表生成、非 CSV 拒绝、库内文献回填、越界引用检测、鉴权开关（无 token / 错 token / header / `?token=` 四种情况）、`/api` 前缀改写、演示数据生成、引用图谱（建边/PageRank/共被引/综述骨架）、工具注册表与 Agent 循环（含参数校验、arXiv 缓存、步数上限）。
@@ -333,6 +340,7 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 | 可视化 | `POST /dataviz/report`、`GET /dataviz/charts/{stem}/{name}` | CSV → 画像 / 表格 / SVG 图表 / 图注 |
 | 引用图谱 | `GET /graph/summary`、`POST /graph/review` | 库内引用图谱（PageRank / 入度 / 共被引）、基石论文、图谱驱动综述骨架 |
 | 工具与 Agent | `GET /tools`、`POST /tools/{name}`、`POST /agent/ask` | 工具 JSON Schema、单工具调用、模型自选工具的有界循环（含每步观察） |
+| 论文发现 | `POST /feed/refresh`、`GET /feed`、`POST /feed/{arxiv_id}/vote`、`GET /papers/reference-quality`、`POST /papers/drilldown`、`POST /papers/drilldown/import` | arXiv 抓取、推荐打分与反馈、引用含金量、参考文献下钻与入库 |
 
 ---
 
@@ -354,7 +362,8 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 17. **鉴权与限流**：默认不开令牌（单机/内网自用）；公网实例已可被任何人上传与提问，会消耗 API 额度，长期开放建议加限流与上传大小限制。
 14. **引用图谱的质量取决于参考文献切分**：双栏论文的参考文献有时会并成一大块（实测 21 篇语料里 23 条引用来自这种合并块），这类条目只用于连边、不生成单条文献节点；抽不到 arXiv 编号的条目按标题建外部节点，只参与共被引统计。
 15. **基石论文依赖库内规模**：图谱只在"已入库论文"之间建边，库越小结论越不稳；当前 21 篇语料里 Bahdanau（2014）被 5 篇引用、LayerNorm 被 3 篇引用，共被引强对只有 2 组。
-16. **评测范围有限**：gold set 36 题、单领域（21 篇 NLP/注意力论文）、单篇内提问，跨学科与跨论文问题未覆盖；哈希嵌入下 `verify_claims` 走 `numeric_only`，`supported_rate` 不适用；关键词定页会在关键词高频出现时放宽召回，因此 Recall 是偏乐观的上界。
+17. **论文发现依赖 arXiv 可达**：`POST /feed/refresh` 与下钻检索都走 `export.arxiv.org`，网络不通时返回 400 并保留上次结果；推荐公式没有引入"引用量"因子（arXiv API 不返回被引次数），只有相关性 / 时效 / 代码三项。
+18. **评测范围有限**：gold set 36 题、单领域（21 篇 NLP/注意力论文）、单篇内提问，跨学科与跨论文问题未覆盖；哈希嵌入下 `verify_claims` 走 `numeric_only`，`supported_rate` 不适用；关键词定页会在关键词高频出现时放宽召回，因此 Recall 是偏乐观的上界。
 
 ---
 

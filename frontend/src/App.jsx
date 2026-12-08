@@ -3,7 +3,7 @@ import { detectBatchConflicts } from './precheck'
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  Activity, BookOpen, Bot, Download, FileText, FolderOpen, GitBranch,
+  Activity, BookOpen, Bot, Compass, Download, FileText, FolderOpen, GitBranch,
   GraduationCap, MessageSquare, Plus, Send, Settings2,
   ShieldCheck, Sparkles, Upload, PanelLeftClose,
 } from 'lucide-react'
@@ -12,6 +12,7 @@ import StructurePanel from './StructurePanel'
 import WritingPanel from './WritingPanel'
 import GraphPanel from './GraphPanel'
 import AgentPanel from './AgentPanel'
+import DiscoverPanel from './DiscoverPanel'
 
 const API = '/api'
 const MAX_BATCH_FILES = 20
@@ -180,6 +181,7 @@ export default function App() {
   const [writingOpen, setWritingOpen] = useState(false)
   const [graphOpen, setGraphOpen] = useState(false)
   const [agentOpen, setAgentOpen] = useState(false)
+  const [discoverOpen, setDiscoverOpen] = useState(false)
   const fileRef = useRef(null)
   const chatRef = useRef(null)
 
@@ -594,6 +596,9 @@ useEffect(() => {
           </button>
           <button className="nav-item" onClick={() => setAgentOpen(true)}>
             <Bot size={18} /> Agent 助手
+          </button>
+          <button className="nav-item" onClick={() => setDiscoverOpen(true)}>
+            <Compass size={18} /> 论文发现
           </button>
         </nav>
 
@@ -1178,6 +1183,11 @@ onClick={() => {
           <AgentPanel
             open={agentOpen}
             onClose={() => setAgentOpen(false)}
+          />
+
+          <DiscoverPanel
+            open={discoverOpen}
+            onClose={() => setDiscoverOpen(false)}
           />
 
           <footer className="page-footer">

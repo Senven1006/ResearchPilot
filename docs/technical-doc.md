@@ -26,10 +26,10 @@ ResearchPilot 的定位是：**把一篇（或一批）PDF 变成可检索、可
 
 | 交付物 | 内容 |
 |---|---|
-| 后端服务 | FastAPI 应用，10 个 Python 模块、6415 行代码（非空行）、27 个 HTTP 接口 |
-| 前端应用 | React 19 + Vite 单页应用，5 个界面（问答 / 结构化阅读 / 写作 Copilot / 学术图谱 / Agent 助手），3621 行 JSX + 87 行 JS |
+| 后端服务 | FastAPI 应用，15 个 Python 模块、7360 行代码（非空行）、33 个 HTTP 接口 |
+| 前端应用 | React 19 + Vite 单页应用，6 个界面（问答 / 结构化阅读 / 写作 / 学术图谱 / Agent 助手 / 论文发现），4212 行 JSX + 87 行 JS |
 | 数据层 | ChromaDB 持久化向量库 + 本地文件缓存（原件留档、解析结果、图表裁图、译文、图表 SVG） |
-| 质量保障 | 离线 pytest 套件（42 个用例）+ 前端查重回归（9 条断言）+ GitHub Actions 双流水线（后端测试 / 前端静态检查、查重回归与构建） |
+| 质量保障 | 离线 pytest 套件（59 个用例）+ 前端查重回归（9 条断言）+ GitHub Actions 双流水线（后端测试 / 前端静态检查、查重回归与构建） |
 | 工程文档 | README、环境变量模板、依赖清单、本技术文档 |
 | 部署产物 | `Dockerfile`（单容器）、`render.yaml`（Render 免费层 Blueprint）、`docs/deploy-render.md`（部署与自检指南） |
 
@@ -179,7 +179,7 @@ question -> hard terms (numbers / model ids / greek letters) + intent (table/for
 
 集合按嵌入后端隔离（`_hash` 后缀）是关键决策：不同后端的向量维度与语义空间都不兼容，混写会让检索彻底失真，而隔离后切换后端不需要重建另一侧的索引。
 
-## 3.5 接口清单（27 个）
+## 3.5 接口清单（33 个）
 
 | 分组 | 路径 | 说明 |
 |---|---|---|
@@ -194,6 +194,8 @@ question -> hard terms (numbers / model ids / greek letters) + intent (table/for
 | 可视化 | `POST /dataviz/report`、`GET /dataviz/charts/{stem}/{name}` | CSV 报告与 SVG 图表 |
 | 引用图谱 | `GET /graph/summary`、`POST /graph/review` | 引用图统计、PageRank/入度/共被引、基石论文、图谱驱动综述骨架 |
 | 工具/Agent | `GET /tools`、`POST /tools/{name}`、`POST /agent/ask` | 工具 JSON Schema、单工具调用、模型自选工具的有界循环 |
+| 论文发现 | `POST /feed/refresh`、`GET /feed`、`POST /feed/{arxiv_id}/vote` | arXiv 抓取、推荐打分、点赞/踩反馈 |
+| 引用与下钻 | `GET /papers/reference-quality`、`POST /papers/drilldown`、`POST /papers/drilldown/import` | 引用含金量四档、按标题检索参考文献、确认后入库 |
 
 ## 3.6 部署拓扑
 
@@ -418,6 +420,30 @@ if request == "auto":                       return "deepseek" if key else ("loca
 
 **前端 Agent 面板**。`AgentPanel.jsx` 做三件事：① 打开时拉 `/tools`，把 7 个工具的名字、说明与必填参数列在侧栏，评委能直接看到"模型能调什么"；② 提交问题后按 `steps` 逐步渲染时间线（工具名、参数 JSON、成功/失败、观察原文，长观察可折叠展开），把"黑箱"变成可复核的执行记录；③ 顶部徽标说明终止原因（`answered` / `model_text` / `max_steps`），避免把"步数用完"误读成"回答完成"。
 
+## 5.11 论文发现：追踪、推荐、引用含金量与下钻
+
+这一节补的是命题的"论文自动检索与追踪"模块，也是前面所有能力的入口：先发现、再入库、再问答。
+
+**① 抓取与存储**。`arxiv_tracker.py` 走 arXiv Atom API（`search_query=cat:cs.CL OR cat:cs.LG`，`sortBy=submittedDate`），解析出标题/摘要/作者/分类/发布时间，并用正则从摘要与 comment 里找 GitHub 链接。条目写入 SQLite（`backend/db.py` 的 `feed_items` 表，`arxiv_id` 主键 + upsert），点赞/踩写 `feedback` 表——关系型小状态放 SQLite，不塞进向量库。
+
+**② 推荐打分**。`feed.py` 用三个可解释因子：
+
+| 因子 | 权重 | 计算 |
+|---|---|---|
+| 相关性 | 0.50 | 摘要嵌入与**库内每篇论文摘要**的最大余弦相似度（取最大而非质心：跨方向的大库用质心会平均成"都不像"） |
+| 时效 | 0.30 | `exp(-days/30)`，半衰期 30 天 |
+| 开源代码 | 0.20 | 摘要/comment 里是否出现 `github.com/...` |
+
+反馈直接进分数：点赞 +0.15、踩 −0.25，下次刷新生效。推荐理由由这些量**确定性拼出**（"与库内《X》最相似（0.87）；含开源代码（lab/repo）；最近 10 天内发布"），不经过模型，所以不会出现"理由说相关但其实是随机排序"。没有引入"引用量"因子：arXiv API 不返回被引次数，要加就得再接 Semantic Scholar/OpenAlex，这里如实只做三因子。
+
+**③ 引用含金量**。`citation_quality.py` 只做确定性统计：正文 `[n]` 出现次数、所在章节（方法/实验为强信号，引言/相关工作为弱信号）、是否只出现在 `[1–7]` 这类成串引用里、引用句中是否有 "we use / follow / outperform / 采用 / 对比" 等线索词。加权后做饱和映射（`score = raw/(raw+1.5)`）得到 0–1 分与四档标签：核心 / 一般 / 应付式 / 未被正文引用，并附最早一条引用它的原句与页码。实测《Attention Is All You Need》40 条参考文献：**核心 10、一般 24、应付式 6、未被正文引用 0**。
+
+**④ 智能下钻**。`drilldown.py` 把参考文献标题清洗后拼成 `ti:"..."` 检索 arXiv，取前 3 条做标题归一化 + `difflib` 相似度，≥0.86 才算命中；参考文献本身带 arXiv 编号的直接标 `known`，匹配不上就标 `not_found` 并写明原因（最高相似度多少、低于阈值多少），**绝不硬凑**。用户确认后 `POST /papers/drilldown/import` 下载 PDF、走现有解析/索引/留档管线入库，自动触发去重。
+
+**实测**：下钻《Attention Is All You Need》前 3 条核心引用（按含金量排序）→ 2 条 `known`、1 条 `not_found`（无编号的会议论文）。抓取与推荐打分的真实端到端验证受当前网络限制（本机到 `export.arxiv.org` 时通时断），已在离线用例里用注入的 Atom XML 覆盖解析、评分、反馈与错误分支。
+
+**前端「论文发现」页**（`DiscoverPanel.jsx`）：左侧是推荐列表（分数、理由、摘要展开、GitHub 徽标、点赞/踩、arXiv 外链），右侧是下钻区（选一篇库内论文 → 看引用含金量 → 找原文 → 逐条确认下载入库）。抓取失败时保留上次结果并提示"arXiv 暂时连不上，稍后重试"，不拿假数据填充。
+
 ---
 
 # 6. 测试与部署
@@ -436,7 +462,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 ## 6.2 测试方法
 
 - **真实语料回归**：用 v1/v7 两版论文覆盖解析、去重、检索、翻译、对比全链路。
-- **离线自动化回归**：`backend/tests/` 的 40 个用例（19 条接口级 + 8 条图谱 + 12 条工具/Agent + 1 条环境约束 + 1 条部署路径 + 1 条演示数据），用 `CHROMA_PATH` 指向临时目录、`OLLAMA_BASE_URL` 指向关闭端口强制走降级嵌入、`DEEPSEEK_API_KEY` 清空且用桩函数替换 `generate_answer`/`resolve_model`，因此不联网、不依赖 Ollama 与真实 Key；PDF 语料由 PyMuPDF 现场合成（标题页、三级标题、含"8 NVIDIA P100 GPUs"的表格、参考文献条目）。
+- **离线自动化回归**：`backend/tests/` 的 40 个用例（19 条接口级 + 8 条图谱 + 12 条工具/Agent + 17 条论文发现 + 1 条环境约束 + 1 条部署路径 + 1 条演示数据），用 `CHROMA_PATH` 指向临时目录、`OLLAMA_BASE_URL` 指向关闭端口强制走降级嵌入、`DEEPSEEK_API_KEY` 清空且用桩函数替换 `generate_answer`/`resolve_model`，因此不联网、不依赖 Ollama 与真实 Key；PDF 语料由 PyMuPDF 现场合成（标题页、三级标题、含"8 NVIDIA P100 GPUs"的表格、参考文献条目）。
 - **降级验证**：把 `OLLAMA_BASE_URL` 指向关闭端口模拟"未启动 Ollama"；另用本地 mock 服务（实现 `/api/tags`、`/api/embed`、`/api/chat`）验证 Ollama 可用分支，避免依赖真实服务。
 - **对抗验证**：人为构造含错误数字的答案，检查核验是否判为"未支持"；构造未授权引用编号，检查是否被检出。
 - **边界验证**：615 页文档应被拒绝；空库生成框架应拒绝；损坏 PDF 应返回 400。
@@ -467,7 +493,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 | 可视化 | 10 行 × 5 列 CSV | 折线/雷达生成，图注含 -73.0% 与最陡区间 |
 | 可视化 | 3 类 × 数值 CSV | 柱状图生成，图注含最高/最低与极差占比 |
 | 前端 | 构建与静态检查 | `vite build` 339ms 通过；ESLint 0 error / 0 warning |
-| 自动化 | `python -m pytest`（42 用例） | 42 passed，4.2s，全程离线 |
+| 自动化 | `python -m pytest`（59 用例） | 59 passed，4.4s，全程离线 |
 | 自动化 | 原件留档与下载 | `/papers/status` 的 `files[]` 两条均 `downloadable=true`；`GET /papers/file/{sha256}` 返回 2,125,019 字节、头为 `%PDF-1.5`，与留档文件大小一致 |
 | 自动化 | 断言核验（对抗） | 正确数字判"支持"，伪造数字被标出，降级模式降为 `unverified` |
 | 自动化 | 鉴权开关 | 无 token / 错 token → 401；header 与 `?token=` 均 → 200；公开路径与 OPTIONS 预检放行 |
@@ -480,6 +506,8 @@ if request == "auto":                       return "deepseek" if key else ("loca
 | 引用图谱 | 21 篇 arXiv 语料（2013–2017） | 139 条边，库内互引 30 条；强共被引 2 对 |
 | 引用图谱 | 基石论文排序 | Bahdanau 2014（入度 5，分 1.00）、LayerNorm（入度 3，分 0.58），与领域常识一致 |
 | 引用图谱 | 综述骨架 | 4 段（基石 / 演化 / 引用关系 / 缺口）、6 篇候选，纯规则 <0.3 s |
+| 论文发现 | 引用含金量（《Attention Is All You Need》40 条） | 核心 10 / 一般 24 / 应付式 6 / 未被正文引用 0 |
+| 论文发现 | 下钻前 3 条核心引用 | 2 条命中已有编号、1 条未找到（相似度低于 0.86，明确标注） |
 
 ### 6.3.1 长文档工程鲁棒性
 
@@ -498,7 +526,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 
 - 后端 8 个模块均通过 AST 解析与导入检查；移除死代码（未调用的相似度函数、废弃的打分函数）与调试输出。
 - 前端通过 ESLint 全量检查：修复未使用变量、Hooks 依赖缺失、正则共享状态副作用等问题，达到 0 error / 0 warning。
-- **测试沉淀为可重复执行的套件**：手工回归只做过一次就没人再跑，因此把它固化成 `backend/tests/`（pytest 9.1.1，42 个用例）。约定是"每个后端能力至少有一条接口级用例，且用例必须离线可跑"——不联网、不要求 Ollama、不要求真实 Key，否则 CI 里必然被跳过。其中一条用例守的是**环境约束**而不是功能：两个 `requirements` 文件必须保持纯 ASCII，因为 pip 24.2 按系统 locale 解码需求文件，中文 Windows 的 GBK 遇到 UTF-8 中文注释会直接 `UnicodeDecodeError`（真机上踩过一次）。
+- **测试沉淀为可重复执行的套件**：手工回归只做过一次就没人再跑，因此把它固化成 `backend/tests/`（pytest 9.1.1，59 个用例）。约定是"每个后端能力至少有一条接口级用例，且用例必须离线可跑"——不联网、不要求 Ollama、不要求真实 Key，否则 CI 里必然被跳过。其中一条用例守的是**环境约束**而不是功能：两个 `requirements` 文件必须保持纯 ASCII，因为 pip 24.2 按系统 locale 解码需求文件，中文 Windows 的 GBK 遇到 UTF-8 中文注释会直接 `UnicodeDecodeError`（真机上踩过一次）。
 - **CI 守住回归线**：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 两个 job，后端跑 `pip install -r requirements-dev.txt` + `pytest`，前端跑 `npm ci` + `npm run lint` + `npm run test:precheck` + `npm run build`，任何一步失败即红。前端那条查重回归是纯 Node 脚本（不依赖浏览器），因为"空库首次上传两个版本要不要提示"这种判断只发生在浏览器侧的批次内部，用接口测不到。
 - 提交历史按"依赖与环境 → 解析 → 去重 → 检索核验 → 翻译 → 写作 → 图表 → 接口 → 前端 → 安全与留档 → 测试与 CI → 文档"的依赖顺序组织，每类改动单独成 Commit，便于回溯每一层能力的引入时间。
 
@@ -619,7 +647,7 @@ Render 免费层可直接用仓库里的 `render.yaml`（New → Blueprint → �
 | 无 Ollama 自动降级 | 无 GPU / 无本地模型的可用性 | 4.2 集成方式、6.3 测试结果 | 关端口后仍能索引与作答，后端标识为 `hash` |
 | 章节渐进翻译 | 长文档阅读节奏与等待时长 | 5.6 翻译与中英对照 | 首次 37 次调用、二次 0 次（缓存命中） |
 | 原件留档与令牌守卫 | 交付级可用性与安全边界 | 3.4、3.6、6.3 | `downloadable` 标记、401/200 四种鉴权用例 |
-| 离线可测的 AI 链路 | 回归只能人工跑一次 | 6.2、6.3、6.4 | 42 个用例 4.2s 全程离线通过，CI 双流水线 |
+| 离线可测的 AI 链路 | 回归只能人工跑一次 | 6.2、6.3、6.4 | 59 个用例 4.4s 全程离线通过，CI 双流水线 |
 
 上表只列可以复现的部分。扫描件的表格结构还原、公式的像素级重建、拓扑图的真实渲染都没有做到，已在 6.6 逐一列为已知限制，不计入创新点。
 
@@ -629,7 +657,7 @@ Render 免费层可直接用仓库里的 `render.yaml`（New → Blueprint → �
 
 ## 8.1 总结
 
-ResearchPilot 已完成从 PDF 到可核对知识的完整链路：结构化解析解决"看得懂结构"，锚点检索解决"找得到证据"，断言核验解决"敢不敢相信"，翻译与双栏对照解决"读得下去"，写作 Copilot 与数据可视化解决"用得上"。工程上以 5390 行后端与 2992 行前端实现 26 个接口与 3 个界面，在无 GPU、无本地模型的环境下仍可完整运行，并在真实论文上完成了端到端回归；同时以 42 个离线用例 + 9 条前端查重断言 + CI 双流水线把回归固化为可重复执行的流程。
+ResearchPilot 已完成从 PDF 到可核对知识的完整链路：结构化解析解决"看得懂结构"，锚点检索解决"找得到证据"，断言核验解决"敢不敢相信"，翻译与双栏对照解决"读得下去"，写作 Copilot 与数据可视化解决"用得上"。工程上以 5390 行后端与 2992 行前端实现 26 个接口与 3 个界面，在无 GPU、无本地模型的环境下仍可完整运行，并在真实论文上完成了端到端回归；同时以 59 个离线用例 + 9 条前端查重断言 + CI 双流水线把回归固化为可重复执行的流程。
 
 过程中也暴露出若干真实问题并已修复：文末参考文献被并入最后一节、同页多章节的后续节为空、降级模式下核验误判、翻译等待过长、图表页无法滚动、开启令牌后 CORS 预检被拦、空库首次上传同一论文的两个版本时查重失灵（检查只查已入库数据，同批次两份互相看不见）。这些问题构成了后续版本的回归用例。
 
