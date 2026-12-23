@@ -362,3 +362,49 @@ def test_refresh_feed_once_can_be_used_by_scheduler(feed_db, monkeypatch):
     assert main.db.stats()["items"] == 1
     item = main.db.list_items(1)[0]
     assert item["github_status"] == "not_found"
+
+
+def test_tool_discover_papers_reads_feed(client, feed_db, monkeypatch):
+    async def fake_fetch(categories, max_results):
+        return arxiv_tracker.parse_feed(atom_feed(2))
+
+    async def fake_verify(url):
+        return {"status": "verified", "stars": 5}
+
+    monkeypatch.setattr(arxiv_tracker, "fetch_recent", fake_fetch)
+    monkeypatch.setattr(arxiv_tracker, "verify_github_repo", fake_verify)
+
+    assert client.post("/feed/refresh", json={"max_results": 3}).status_code == 200
+    response = client.post("/tools/discover_papers", json={"arguments": {"limit": 2}})
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["count"] >= 1
+    assert result["items"][0]["reason"]
+    assert result["weights"]
+
+
+def test_tool_reference_quality_and_drilldown(client, parsed_with_refs, monkeypatch):
+    monkeypatch.setattr(main, "PARSED_DIR", parsed_with_refs)
+    monkeypatch.setattr(main, "load_units", lambda filenames: [
+        {"text": "We use layer normalization [1] and attention [2] here.", "section": "3 Model", "page": 3},
+    ])
+
+    quality = client.post("/tools/reference_quality",
+                          json={"arguments": {"filename": "1706.03762v7.pdf", "limit": 2}})
+    assert quality.status_code == 200, quality.text
+    payload = quality.json()["result"]
+    assert payload["counts"]["core"] >= 1
+    assert len(payload["items"]) == 2
+
+    async def fake_match(references, limit=5, **kwargs):
+        return [
+            {"number": item["number"], "title": item["label"], "status": "matched",
+             "candidates": [{"arxiv_id": "1409.0473", "title": item["label"], "similarity": 0.95}]}
+            for item in references
+        ]
+
+    monkeypatch.setattr(main.drilldown, "match_references", fake_match)
+    drill = client.post("/tools/drilldown_search",
+                        json={"arguments": {"filename": "1706.03762v7.pdf", "max_refs": 2}})
+    assert drill.status_code == 200, drill.text
+    assert drill.json()["result"]["considered"] == 2

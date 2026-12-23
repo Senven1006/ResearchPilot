@@ -48,11 +48,12 @@ def _write_parsed(directory: Path, filename: str, title: str, references: list[d
 def test_tool_registry_exposes_json_schemas(client):
     payload = client.get("/tools").json()
 
-    assert payload["count"] >= 7
+    assert payload["count"] == 11
     names = {spec["name"] for spec in payload["tools"]}
     assert {"search_library", "list_papers", "citation_graph",
             "find_citation_path", "lookup_arxiv", "verify_answer",
-            "library_references"} <= names
+            "library_references", "discover_papers", "reference_quality",
+            "drilldown_search", "future_work"} <= names
 
     for spec in payload["tools"]:
         assert spec["description"], spec["name"]
@@ -345,3 +346,51 @@ def test_run_agent_on_event_contract(tmp_path, monkeypatch, offline_models):
     result = asyncio.run(tools.run_agent("测试问题", 2, on_event=on_event))
     assert [event["type"] for event in events] == ["plan", "step", "final"]
     assert result["answer"] == "完成"
+
+
+def test_tool_reference_quality_future_work(client, monkeypatch):
+    monkeypatch.setattr(main, "_references_for", lambda filename: [
+        {"id": "ref-1", "label": "A study of attention", "year": 2020, "arxiv_id": ""},
+        {"id": "ref-2", "label": "Sparse models for long context", "year": 2021, "arxiv_id": ""},
+    ])
+    monkeypatch.setattr(main, "load_units", lambda filenames: [
+        {"text": "We use attention [1] and layer normalization [2].",
+         "section": "3 Model", "page": 3, "filename": "attention.pdf"},
+        {"text": "In future work, we plan to explore sparse attention on long documents.",
+         "section": "7 Conclusion", "page": 9, "filename": "attention.pdf"},
+    ])
+
+    quality = client.post("/tools/reference_quality",
+                          json={"arguments": {"filename": "attention.pdf", "limit": 2}})
+    assert quality.status_code == 200, quality.text
+    payload = quality.json()["result"]
+    assert payload["counts"]["core"] >= 1
+    assert len(payload["items"]) == 2
+
+    future = client.post("/tools/future_work",
+                         json={"arguments": {"use_model": False, "limit": 3}})
+    assert future.status_code == 200, future.text
+    result = future.json()["result"]
+    assert "ideas" in result and "note" in result
+
+
+def test_agent_tool_call_maps_to_plan_step(client, monkeypatch, offline_models):
+    replies = iter([
+        '{"tool": "list_papers", "arguments": {}, "plan_step": 2}',
+        '{"answer": "完成"}',
+    ])
+
+    async def scripted(prompt: str, model: str):
+        if "任务规划器" in prompt:
+            return ('{"plan": [{"task": "第一步查资料", "status": "pending"},'
+                    ' {"task": "第二步核对引用", "status": "pending"}]}'), "stub-model"
+        return next(replies), "stub-model"
+
+    monkeypatch.setattr(main, "generate_answer", scripted)
+
+    payload = client.post("/agent/ask",
+                          json={"question": "测试计划归位", "max_steps": 3}).json()
+    assert payload["steps"][0]["plan_step"] == 2
+    assert payload["steps"][0]["plan_task"] == "第二步核对引用"
+    assert payload["plan"][0]["status"] == "pending"
+    assert payload["plan"][1]["status"] == "done"

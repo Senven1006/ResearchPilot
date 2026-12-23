@@ -3,6 +3,7 @@ import {
   AlertTriangle, Bot, CheckCircle2, ChevronDown, ChevronRight, Loader2, Play, Wrench, X,
 } from 'lucide-react'
 import { apiFetch } from './api'
+import { readSse } from './sse'
 
 /**
  * Agent 面板：把后端"模型自选工具"的循环搬到界面上。
@@ -76,6 +77,14 @@ function StepItem({ step, index }) {
           {index + 1}
         </span>
         <Wrench size={13} color="#6c4bd8" />
+        {step.plan_step && (
+          <span style={{
+            fontSize: '11px', color: '#6c4bd8', background: '#f0ecff', borderRadius: '999px',
+            padding: '1px 8px', whiteSpace: 'nowrap',
+          }}>
+            计划第 {step.plan_step} 步
+          </span>
+        )}
         <strong style={{ fontSize: '12.5px', color: '#241f4d' }}>{step.tool}</strong>
         {step.ok
           ? <CheckCircle2 size={14} color="#1f8a5f" />
@@ -159,42 +168,21 @@ export default function AgentPanel({ open, onClose }) {
         throw new Error(payload.detail || 'Agent 执行失败')
       }
 
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        let cut = buffer.indexOf('\n\n')
-        while (cut >= 0) {
-          const chunk = buffer.slice(0, cut)
-          buffer = buffer.slice(cut + 2)
-          const line = chunk.split('\n').find(item => item.startsWith('data:'))
-          if (line) {
-            let event = null
-            try {
-              event = JSON.parse(line.slice(5).trim())
-            } catch {
-              event = null
-            }
-            if (event?.type === 'plan') {
-              setResult(prev => ({ ...(prev || {}), plan: event.plan || [], steps: prev?.steps || [], streaming: true }))
-            } else if (event?.type === 'step') {
-              setResult(prev => ({
-                ...(prev || {}),
-                steps: [...(prev?.steps || []), event.step],
-                streaming: true,
-              }))
-            } else if (event?.type === 'final') {
-              setResult({ ...(event.result || {}), streaming: false })
-            } else if (event?.type === 'error') {
-              setError(event.detail || 'Agent 执行失败')
-            }
-          }
-          cut = buffer.indexOf('\n\n')
+      await readSse(res, (event) => {
+        if (event.type === 'plan') {
+          setResult(prev => ({ ...(prev || {}), plan: event.plan || [], steps: prev?.steps || [], streaming: true }))
+        } else if (event.type === 'step') {
+          setResult(prev => ({
+            ...(prev || {}),
+            steps: [...(prev?.steps || []), event.step],
+            streaming: true,
+          }))
+        } else if (event.type === 'final') {
+          setResult({ ...(event.result || {}), streaming: false })
+        } else if (event.type === 'error') {
+          setError(event.detail || 'Agent 执行失败')
         }
-      }
+      })
     } catch (err) {
       setError(err.message || 'Agent 执行失败')
     } finally {
@@ -350,7 +338,7 @@ export default function AgentPanel({ open, onClose }) {
                             color: item.status === 'done' ? '#1f8a5f' : '#8d87a8',
                             fontWeight: 700, flexShrink: 0,
                           }}>
-                            {item.status === 'done' ? '✓' : '○'}
+                            {item.status === 'done' ? '✓' : item.status === 'in_progress' ? '●' : '○'}
                           </span>
                           <span>{index + 1}. {item.task}</span>
                         </div>

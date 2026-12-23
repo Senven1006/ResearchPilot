@@ -22,6 +22,7 @@ import httpx
 
 MAX_OBSERVATION_CHARS = 1600
 DEFAULT_MAX_STEPS = 4
+MAX_STEPS_LIMIT = 6
 ARXIV_NS = {"atom": "http://www.w3.org/2005/Atom"}
 
 
@@ -106,6 +107,45 @@ TOOL_SPECS: list[dict] = [
                 "top_k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3},
             },
             ["idea"],
+        ),
+    },
+    {
+        "name": "discover_papers",
+        "description": "读「找新论文」feed：最近抓取的 arXiv 论文按相关性/时效/开源代码打分的推荐与理由（含 GitHub 核实状态、引用质量线索）。",
+        "parameters": _schema(
+            {"limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}}
+        ),
+    },
+    {
+        "name": "reference_quality",
+        "description": "看某篇库内论文的参考文献含金量：核心/一般/应付式/未被正文引用四档、分数、首次引用原句与页码。",
+        "parameters": _schema(
+            {
+                "filename": {"type": "string", "description": "库内论文文件名"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 40, "default": 10},
+            },
+            ["filename"],
+        ),
+    },
+    {
+        "name": "drilldown_search",
+        "description": "拿某篇论文的核心参考文献标题去 arXiv 检索原文：返回命中 / 已有编号 / 未找到，供进一步确认入库。",
+        "parameters": _schema(
+            {
+                "filename": {"type": "string", "description": "库内论文文件名"},
+                "max_refs": {"type": "integer", "minimum": 1, "maximum": 8, "default": 3},
+            },
+            ["filename"],
+        ),
+    },
+    {
+        "name": "future_work",
+        "description": "抽取库内论文的 Future Work，并与更晚论文比对：较强解决证据 / 部分相关后续 / 当前文献库未发现解决证据。",
+        "parameters": _schema(
+            {
+                "use_model": {"type": "boolean", "description": "是否让模型归纳候选句（默认 false，确定性抽取更快）", "default": False},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 15, "default": 8},
+            }
         ),
     },
 ]
@@ -380,6 +420,91 @@ async def tool_library_references(idea: str, top_k: int = 3) -> dict:
     }
 
 
+async def tool_discover_papers(limit: int = 5) -> dict:
+    """读 feed：复用「找新论文」的推荐打分与理由，不重复实现。"""
+    main = _main()
+    try:
+        payload = await main.feed_list(limit=max(1, min(int(limit), 20)))
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"读取推荐失败：{getattr(exc, 'detail', None) or exc}") from exc
+
+    items = payload.get("items") or []
+    return {
+        "count": payload.get("count", len(items)),
+        "items": [
+            {
+                "arxiv_id": item.get("arxiv_id"),
+                "title": item.get("title"),
+                "score": item.get("score"),
+                "reason": item.get("reason"),
+                "github_url": item.get("github_url") or "",
+                "github_status": item.get("github_status") or "",
+                "published": item.get("published") or "",
+            }
+            for item in items[:max(1, min(int(limit), 20))]
+        ],
+        "weights": payload.get("weights"),
+        "auto_refresh": payload.get("auto_refresh"),
+        "note": payload.get("note"),
+    }
+
+
+async def tool_reference_quality(filename: str, limit: int = 10) -> dict:
+    """引用含金量：复用 /papers/reference-quality 的计算。"""
+    main = _main()
+    filename = (filename or "").strip()
+    if not filename:
+        raise ToolError("filename 不能为空。")
+    try:
+        payload = await main.paper_reference_quality(filename=filename)
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"引用质量查询失败：{getattr(exc, 'detail', None) or exc}") from exc
+
+    items = payload.get("items") or payload.get("references") or []
+    keep = max(1, min(int(limit), 40))
+    return {
+        "filename": filename,
+        "counts": payload.get("counts") or payload.get("summary"),
+        "items": items[:keep],
+        "note": payload.get("note") or "四档标签由确定性规则统计，附最早引用原句与页码。",
+    }
+
+
+async def tool_drilldown_search(filename: str, max_refs: int = 3) -> dict:
+    """按参考文献标题检索 arXiv：复用 /papers/drilldown。"""
+    main = _main()
+    filename = (filename or "").strip()
+    if not filename:
+        raise ToolError("filename 不能为空。")
+    try:
+        payload = await main.paper_drilldown(
+            main.DrillDownRequest(filename=filename, max_refs=max(1, min(int(max_refs), 8)))
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"下钻检索失败：{getattr(exc, 'detail', None) or exc}") from exc
+    return payload
+
+
+async def tool_future_work(use_model: bool = False, limit: int = 8) -> dict:
+    """Future Work：复用 /graph/future-work（默认确定性抽取，可选模型归纳）。"""
+    main = _main()
+    try:
+        payload = await main.graph_future_work(
+            main.FutureWorkRequest(filenames=[], use_model=bool(use_model))
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Future Work 分析失败：{getattr(exc, 'detail', None) or exc}") from exc
+
+    ideas = payload.get("ideas") or []
+    keep = max(1, min(int(limit), 15))
+    return {
+        "count": payload.get("count", len(ideas)),
+        "method": payload.get("method"),
+        "ideas": ideas[:keep],
+        "note": payload.get("note"),
+    }
+
+
 HANDLERS: dict[str, Callable[..., Awaitable[dict]]] = {
     "search_library": tool_search_library,
     "list_papers": tool_list_papers,
@@ -388,6 +513,10 @@ HANDLERS: dict[str, Callable[..., Awaitable[dict]]] = {
     "lookup_arxiv": tool_lookup_arxiv,
     "verify_answer": tool_verify_answer,
     "library_references": tool_library_references,
+    "discover_papers": tool_discover_papers,
+    "reference_quality": tool_reference_quality,
+    "drilldown_search": tool_drilldown_search,
+    "future_work": tool_future_work,
 }
 
 
@@ -432,12 +561,13 @@ AGENT_SYSTEM_PROMPT = """你是 ResearchPilot 的科研助手，可以使用下�
 调用规则：
 1. 只能用清单里的工具；需要外部信息时先调用工具，不要凭空作答。
 2. 每一步只输出一个 JSON 对象，二选一：
-   - 调用工具：{{"tool": "工具名", "arguments": {{...}}}}
+   - 调用工具：{{"tool": "工具名", "arguments": {{...}}, "plan_step": 1}}
    - 给出最终答案：{{"answer": "中文回答，含 [证据 N] 或论文标题引用"}}
 3. 不要输出 JSON 以外的任何文字，不要嵌套代码块。
 4. 证据不足时直接说"现有证据不足"，不要编造。
 5. 同一工具不要用相同参数重复调用；观察已经够回答时，立刻给出 answer。
 6. 剩余步数见下方"本轮状态"，预算用完前必须收尾。
+7. 调用工具时必须带 plan_step（0 不是合法值，对应"研究计划"里的第几步，从 1 开始）；执行轨迹会按这个编号归到计划的某一步。
 
 已经执行过的步骤与观察：
 {history}
@@ -533,8 +663,10 @@ def _plan_text(plan: list[dict]) -> str:
     )
 
 
-async def _make_plan(main, question: str, tools_text: str, resolved_model: str) -> list[dict]:
+async def _make_plan(main, question: str, tools_text: str, resolved_model: str,
+                     max_steps: int = 6) -> list[dict]:
     """调用模型生成任务计划；失败/格式不对时退回三步默认计划。"""
+    limit = max(1, min(int(max_steps), MAX_STEPS_LIMIT))
     tool_names = "、".join(spec["name"] for spec in list_tools())
     prompt = PLAN_SYSTEM_PROMPT.format(tool_names=tool_names, question=question)
     try:
@@ -545,7 +677,7 @@ async def _make_plan(main, question: str, tools_text: str, resolved_model: str) 
     entries = action.get("plan") if isinstance(action, dict) else None
     plan: list[dict] = []
     if isinstance(entries, list):
-        for entry in entries[:6]:
+        for entry in entries[:limit]:
             if isinstance(entry, dict):
                 task = str(entry.get("task") or entry.get("step") or "").strip()
             else:
@@ -555,6 +687,40 @@ async def _make_plan(main, question: str, tools_text: str, resolved_model: str) 
     if not plan:
         plan = [{"task": item, "status": "pending"} for item in DEFAULT_PLAN]
     return plan
+
+
+def _claim_plan_step(plan: list[dict], requested) -> int:
+    """把一次工具调用归到计划的某一步，并推进状态。
+
+    - 模型给了合法 plan_step 就用它（已完成的步会被跳过，避免重复记）；
+    - 没给或越界就落到最早的未完成步，保证轨迹始终能对应到计划；
+    - 进入更后的步骤时，之前的 in_progress 视为完成。
+    """
+    candidate = None
+    try:
+        value = int(requested)
+        if 1 <= value <= len(plan):
+            candidate = value
+    except (TypeError, ValueError):
+        candidate = None
+
+    if candidate is None or plan[candidate - 1].get("status") == "done":
+        # 模型没给编号时：优先推进到下一个还没开始的步骤，保证多步计划都会被走到
+        candidate = next(
+            (index for index, item in enumerate(plan, start=1)
+             if item.get("status") == "pending"),
+            None,
+        ) or next(
+            (index for index, item in enumerate(plan, start=1)
+             if item.get("status") != "done"),
+            1,
+        )
+
+    for item in plan:
+        if item.get("status") == "in_progress":
+            item["status"] = "done"
+    plan[candidate - 1]["status"] = "in_progress"
+    return candidate
 
 
 async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
@@ -578,7 +744,7 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
         except Exception:  # noqa: BLE001  推送失败不影响执行
             pass
 
-    max_steps = max(1, min(int(max_steps), 6))
+    max_steps = max(1, min(int(max_steps), MAX_STEPS_LIMIT))
     # 空字符串表示"自动"：交给 resolve_model 决定用本地还是在线模型（与 /papers/ask 一致）
     resolved_model = await main.resolve_model(model)
     steps: list[dict] = []
@@ -588,7 +754,7 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
     used_model = ""
 
     # 先让模型拆任务（Task Planning），计划随响应返回、也喂给每一步
-    plan = await _make_plan(main, question, tools_text, resolved_model)
+    plan = await _make_plan(main, question, tools_text, resolved_model, max_steps)
     await emit("plan", plan=plan)
 
     for remaining in range(max_steps, 0, -1):
@@ -620,12 +786,17 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
         if not isinstance(arguments, dict):
             arguments = {}
 
+        plan_step = _claim_plan_step(plan, action.get("plan_step"))
+        plan_task = plan[plan_step - 1].get("task", "")
+
         if _repeated_call(steps, tool_name, arguments):
             # 原地打转：先提醒一次，仍重复就直接收尾，别浪费步数
             skipped = {
                 "tool": tool_name,
                 "arguments": arguments,
                 "ok": False,
+                "plan_step": plan_step,
+                "plan_task": plan_task,
                 "observation": {"error": "与上一步完全相同，已跳过执行"},
             }
             steps.append(skipped)
@@ -651,6 +822,8 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
             "tool": tool_name,
             "arguments": arguments,
             "ok": ok,
+            "plan_step": plan_step,
+            "plan_task": plan_task,
             "observation": observation,
         }
         steps.append(step)
@@ -665,7 +838,8 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
 
     if final_answer:
         for item in plan:
-            item["status"] = "done"
+            if item.get("status") == "in_progress":
+                item["status"] = "done"
 
     result = {
         "question": question,

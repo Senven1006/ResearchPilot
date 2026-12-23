@@ -26,10 +26,10 @@ ResearchPilot 的定位是：**把一篇（或一批）PDF 变成可检索、可
 
 | 交付物 | 内容 |
 |---|---|
-| 后端服务 | FastAPI 应用，16 个 Python 模块、7718 行代码（非空行）、35 个 HTTP 接口 |
+| 后端服务 | FastAPI 应用，16 个 Python 模块、7718 行代码（非空行）、36 个 HTTP 接口 |
 | 前端应用 | React 19 + Vite 单页应用，6 个界面（问答 / 结构化阅读 / 写作 / 引用关系图 / 自动助手 / 找新论文），4294 行 JSX + 87 行 JS |
 | 数据层 | ChromaDB 持久化向量库 + 本地文件缓存（原件留档、解析结果、图表裁图、译文、图表 SVG） |
-| 质量保障 | 离线 pytest 套件（73 个用例，含扫描件 OCR 入库与 Agent 流式）+ 前端查重回归（9 条断言）+ GitHub Actions 双流水线（后端测试 / 前端静态检查、查重回归与构建） |
+| 质量保障 | 离线 pytest 套件（78 个用例，含扫描件 OCR 入库与 Agent 流式）+ 前端查重回归（9 条断言）+ GitHub Actions 双流水线（后端测试 / 前端静态检查、查重回归与构建） |
 | 工程文档 | README、环境变量模板、依赖清单、本技术文档 |
 | 部署产物 | `Dockerfile`（单容器）、`render.yaml`（Render 免费层 Blueprint）、`docs/deploy-render.md`（部署与自检指南） |
 
@@ -105,7 +105,7 @@ ResearchPilot 的定位是：**把一篇（或一批）PDF 变成可检索、可
 +-------------------------------+-----------------------------------+
                                 | /api reverse proxy -> 127.0.0.1:8000
 +-------------------------------v-----------------------------------+
-| API layer: FastAPI (main.py, 35 routes)   SSE: POST /agent/stream |
+| API layer: FastAPI (main.py, 36 routes)   SSE: POST /agent/stream |
 | token guard / CORS allowlist / validation / error mapping         |
 +------+----------+----------+----------+----------+----------+-----+
        |          |          |          |          |          |
@@ -145,7 +145,7 @@ ResearchPilot 的定位是：**把一篇（或一批）PDF 变成可检索、可
 | `dataviz.py` | CSV 画像、SVG 图表、确定性图注 | `build_report` |
 | `citation_graph.py` | 库内引用边、PageRank、共被引、基石论文、综述骨架 | `load_papers` / `build_graph` / `analyze` / `review_outline` |
 | `future_work.py` | Future Work 抽取与后续论文比对 | `build_future_work` |
-| `tools.py` | 7 个工具注册、Agent 规划/循环/流式事件 | `invoke` / `run_agent` |
+| `tools.py` | 11 个工具注册、Agent 规划/循环/流式事件 | `invoke` / `run_agent` |
 | `arxiv_tracker.py` | arXiv 抓取、Atom 解析、GitHub 仓库核实 | `fetch_recent` / `verify_github_repo` |
 | `feed.py` | 推荐打分（相关性/时效/代码）与理由生成 | `score_items` |
 | `citation_quality.py` | 引用含金量四档与证据定位 | `reference_quality` |
@@ -193,7 +193,7 @@ question -> hard terms (numbers / model ids / greek letters) + intent (table/for
 
 集合按嵌入后端隔离（`_hash` 后缀）是关键决策：不同后端的向量维度与语义空间都不兼容，混写会让检索彻底失真，而隔离后切换后端不需要重建另一侧的索引。
 
-## 3.5 接口清单（35 个）
+## 3.5 接口清单（36 个）
 
 | 分组 | 路径 | 说明 |
 |---|---|---|
@@ -202,7 +202,7 @@ question -> hard terms (numbers / model ids / greek letters) + intent (table/for
 | 原件 | `GET /papers/file/{sha256}` | 取回留档 PDF；sha256 需为 64 位十六进制，缺失返回 404 |
 | 解析 | `POST /papers/parse`、`POST /papers/structure`、`GET /papers/structure/{id}`、`GET /papers/structure/{id}/figures/{name}` | 文本抽取、结构化解析、结果缓存、裁图 |
 | 去重 | `POST /papers/duplicates/check-file`、`GET /papers/duplicates/check`、`POST /papers/duplicates/semantic-check` | 字节去重、版本识别、正文语义比对 |
-| 问答 | `POST /papers/ask` | `mode=single\|compare`，返回证据/核验/覆盖率 |
+| 问答 | `POST /papers/ask`、`POST /papers/ask/stream` | `mode=single\|compare`，返回证据/核验/覆盖率；流式版 `evidence → token → verification → done` |
 | 翻译 | `POST /translate`、`POST /papers/structure/{id}/translate` | 划词、分章节（可选 `sections`） |
 | 写作 | `POST /writing/outline`、`POST /writing/diagrams`、`POST /writing/translate` | 框架、拓扑图脚本、学术英文 |
 | 可视化 | `POST /dataviz/report`、`GET /dataviz/charts/{stem}/{name}` | CSV 报告与 SVG 图表 |
@@ -351,6 +351,8 @@ if request == "auto":                       return "deepseek" if key else ("loca
 
 **断言核验**（`verify_claims`）。切句后逐句取所引证据，计算语义支持度（余弦 ÷ 0.62 归一）与数字一致性（数字需出现在证据文本或其页码/章节锚点中），置信度 = 0.65 × 语义 + 0.35 × 数字通过，映射为已核验 / 弱支持 / 未支持 / 无引用；无嵌入后端时切到 `numeric_only` 模式，输出"未核验"而不是误判。
 
+**流式问答**（`POST /papers/ask/stream`）。事件顺序固定为 `evidence`（先给证据与检索统计，前端立即渲染依据卡片）→ `token`（模型逐块输出，DeepSeek 走原生 stream；本地模型回退为整段一次产出）→ `verification`（流结束后对完整答案逐句核验）→ `done`；生成失败时在 `verification` 前补一个 `error` 事件，证据仍保留。`App.jsx` 与 `AgentPanel.jsx` 共用 `src/sse.js` 的 `readSse` 解析，逐 token 追加到最后一条助手消息。
+
 ## 5.4 多文对比推理
 
 对比模式（`mode=compare`）对每篇论文设置配额 `max(2, top_k // 篇数)`，先按配额填充再按总分补足，保证两侧都有证据。提示词要求输出"维度 × 论文"的 Markdown 对照表，每格标注证据编号，单侧缺失时写"仅一侧有据/无证据"。响应额外给出 `coverage`（每篇证据条数），前端据此显示证据分布。
@@ -413,7 +415,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 
 ## 5.10 工具注册表与 Agent 循环
 
-有了检索、断言核验、引用图谱与 arXiv 元数据之后，还差一层"让模型自己决定调哪个"的接口。`tools.py` 把它们（含 `writing.py` 的取文献逻辑）封装成 7 个工具，每个工具都带 JSON Schema：
+有了检索、断言核验、引用图谱与 arXiv 元数据之后，还差一层"让模型自己决定调哪个"的接口。`tools.py` 把六个模块的能力封装成 11 个工具：检索、图谱、arXiv、核验、找新论文 feed、引用含金量、参考文献下钻、Future Work（含 `writing.py` 的取文献逻辑），每个工具都带 JSON Schema：
 
 | 工具 | 作用 | 关键参数 |
 |---|---|---|
@@ -424,20 +426,26 @@ if request == "auto":                       return "deepseek" if key else ("loca
 | `lookup_arxiv` | 按编号查 arXiv 元数据（磁盘缓存） | `arxiv_id`（必填，正则校验） |
 | `verify_answer` | 对答案做断言级核验（四态结论） | `answer`、`query`（必填） |
 | `library_references` | 按主题取库内文献并装配 `[R1]..[Rn]` 白名单块（写作取文献环节） | `idea`（必填）、`top_k` |
+| `discover_papers` | 读 feed：相关性/时效/代码打分的推荐与理由、GitHub 核实状态 | `limit` |
+| `reference_quality` | 参考文献含金量四档（核心/一般/应付式/未被引用） | `filename`（必填）、`limit` |
+| `drilldown_search` | 按参考文献标题检索 arXiv，返回命中/已有编号/未找到 | `filename`（必填）、`max_refs` |
+| `future_work` | 抽取 Future Work 并与更晚论文比对（三档状态） | `use_model`、`limit` |
 
 **调用契约**。`GET /tools` 返回全部 Schema；`POST /tools/{name}` 接收 `{"arguments": {...}}`，执行前校验参数白名单与必填项（未知参数、缺必填都返回 400），执行结果统一为 `{ok, tool, arguments, elapsed_ms, result}`。工具内部异常不会 500，而是 `ok=false` 并把错误文本带回。
 
-**任务规划（Planner）**。`run_agent` 先让模型把问题拆成 3–6 步计划（`{"plan": [{"task": ..., "status": "pending"}]}`），计划随响应返回并在每一步提示里喂给模型；模型不可用或格式不对时退回三步默认计划（理解问题 → 按需调用工具 → 整理答案），不阻塞主循环。规划与执行分开调用、都有留痕，不属于"多 Agent 部署"，而是单模型驱动的计划—执行结构。
+**任务规划（Planner）**。`run_agent` 先让模型把问题拆成 3–6 步计划（受 `max_steps` 截断，默认 4 步、上限 6 步），计划随响应返回并在每一步提示里喂给模型；模型不可用或格式不对时退回三步默认计划（理解问题 → 按需调用工具 → 整理答案），不阻塞主循环。规划与执行分开调用、都有留痕，不属于"多 Agent 部署"，而是单模型驱动的计划—执行结构。
 
-**Agent 循环**。`POST /agent/ask` 让模型自选工具：每一步模型只能输出一个 JSON——`{"tool": ..., "arguments": {...}}` 或 `{"answer": "..."}`；执行结果截断到 1600 字符作为观察喂回，最多 4 步（上限 6）。提示词里显式给出"本轮还剩几次工具机会"，并规定同一工具+同样参数不得重复调用。两个兜底保证"不会把半截观察当答案"：① 检测到原地打转（与上一步完全相同的调用）时跳过该步并立即收尾；② 预算用尽仍未作答时，再发一次"禁止调用工具、只能回答"的请求，把这一步的结果作为最终答案。响应返回 `plan`（任务计划及完成状态）、`steps`（每步的工具、参数、是否成功、观察）、`tools_used`、`stopped_reason`（`answered` / `answered_after_budget` / `answered_after_repeat` / `model_text` / `max_steps`）与所用模型，调用链完全可复核。实测：问"库里哪篇被引最多、核心贡献是什么"，模型两步走完（`citation_graph` → `search_library`）并给出带论文标题的答案。
+**计划约束执行**。每次工具调用的 JSON 带 `plan_step`（1-based），`run_agent` 用 `_claim_plan_step` 把它归到计划对应步骤并推进状态（进入下一步时把上一步标为完成；没给编号时落到最早的 `pending` 步）；每一步记录 `plan_step` 与 `plan_task`，前端时间线显示「计划第 k 步」，任务计划用 `✓ / ● / ○` 标出 done / in_progress / pending。
+
+**Agent 循环**。`POST /agent/ask` 让模型自选工具：每一步模型只能输出一个 JSON——`{"tool": ..., "arguments": {...}, "plan_step": 1}` 或 `{"answer": "..."}`；执行结果截断到 1600 字符作为观察喂回，最多 4 步（上限 6）。提示词里显式给出"本轮还剩几次工具机会"，并规定同一工具+同样参数不得重复调用。两个兜底保证"不会把半截观察当答案"：① 检测到原地打转（与上一步完全相同的调用）时跳过该步并立即收尾；② 预算用尽仍未作答时，再发一次"禁止调用工具、只能回答"的请求，把这一步的结果作为最终答案。响应返回 `plan`（任务计划及完成状态）、`steps`（每步的工具、参数、是否成功、观察）、`tools_used`、`stopped_reason`（`answered` / `answered_after_budget` / `answered_after_repeat` / `model_text` / `max_steps`）与所用模型，调用链完全可复核。实测：问"库里哪篇被引最多、核心贡献是什么"，模型两步走完（`citation_graph` → `search_library`）并给出带论文标题的答案。
 
 为什么不用原生 function calling：在线 DeepSeek 与本地 Ollama 对 `tool_calls` 的支持并不一致，而"每步一个 JSON"的协议在两种后端上行为相同，且天然把每一步写进 trace；代价是要自己解析模型输出（容忍代码块与前后废话，解析失败即按最终答案处理，不重试、不空转）。
 
-**实测（离线用例，15 条）**：Schema 结构校验、未知工具/未知参数/缺必填均 400、检索工具返回带页码证据、图谱工具与最短路径、arXiv XML 解析与缓存命中（第二次不再请求）、Agent"先调工具再作答"（1 步）、步数上限（2 步即停）、纯文本直接作答、空问题 422。
+**实测（离线用例，17 条）**：Schema 结构校验、未知工具/未知参数/缺必填均 400、检索工具返回带页码证据、图谱工具与最短路径、arXiv XML 解析与缓存命中（第二次不再请求）、Agent"先调工具再作答"（1 步）、步数上限（2 步即停）、纯文本直接作答、空问题 422，以及新增的 11 个工具（feed/引用质量/Future Work）与计划步骤归位。
 
-**流式输出**。新增 `POST /agent/stream`（SSE），事件顺序为 `plan`（任务计划）→ `step`（每完成一步就推一条，含工具/参数/是否成功/观察）→ `final`（完整结果）→ `done`；`/agent/ask` 的 JSON 协议保持兼容。`AgentPanel.jsx` 改用 `fetch` + `ReadableStream` 解析 SSE，计划与步骤边执行边出现，不再等整个请求返回；答案仍由 `final` 事件一次补齐（尚未做到答案逐 token 渲染）。
+**流式输出**。新增 `POST /agent/stream`（SSE），事件顺序为 `plan`（任务计划）→ `step`（每完成一步就推一条，含工具/参数/是否成功/观察）→ `final`（完整结果）→ `done`；`/agent/ask` 的 JSON 协议保持兼容。`AgentPanel.jsx` 改用 `fetch` + `ReadableStream` 解析 SSE（与问答共用 `src/sse.js`），计划与步骤边执行边出现，不再等整个请求返回；答案仍由 `final` 事件一次补齐（尚未做到答案逐 token 渲染）。
 
-**前端 Agent 面板**。`AgentPanel.jsx` 做三件事：① 打开时拉 `/tools`，把 7 个工具的名字、说明与必填参数列在侧栏，评委能直接看到"模型能调什么"；② 提交问题后按 `steps` 逐步渲染时间线（工具名、参数 JSON、成功/失败、观察原文，长观察可折叠展开），把"黑箱"变成可复核的执行记录；③ 顶部徽标说明终止原因（`answered` / `model_text` / `max_steps`），避免把"步数用完"误读成"回答完成"。
+**前端 Agent 面板**。`AgentPanel.jsx` 做三件事：① 打开时拉 `/tools`，把 11 个工具的名字、说明与必填参数列在侧栏，评委能直接看到"模型能调什么"；② 提交问题后按 `steps` 逐步渲染时间线（工具名、参数 JSON、成功/失败、观察原文、对应计划第几步，长观察可折叠展开），把"黑箱"变成可复核的执行记录；③ 顶部徽标说明终止原因（`answered` / `model_text` / `max_steps`），避免把"步数用完"误读成"回答完成"。
 
 ## 5.11 论文发现：追踪、推荐、引用含金量与下钻
 
@@ -453,7 +461,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 | 时效 | 0.30 | `exp(-days/30)`，半衰期 30 天 |
 | 开源代码 | 0.20 | 摘要/comment 里是否出现 `github.com/...`（另附核实状态，见下） |
 
-反馈直接进分数：点赞 +0.15、踩 −0.25，下次刷新生效。推荐理由由这些量**确定性拼出**（"与库内《X》最相似（0.87）；含开源代码（lab/repo）；最近 10 天内发布"），不经过模型，所以不会出现"理由说相关但其实是随机排序"。没有引入"引用量"因子：arXiv API 不返回被引次数，要加就得再接 Semantic Scholar/OpenAlex，这里如实只做三因子。
+反馈直接进分数：点赞 +0.15、踩 −0.25，下次刷新生效。推荐理由由这些量**确定性拼出**（"与库内《X》最相似（0.87）；含开源代码（已验证仓库可访问：lab/repo，★N）/ 摘要里检测到开源地址（未核实仓库：lab/repo）；最近 10 天内发布"；仓库不存在时写"摘要里有 GitHub 地址但仓库不存在"），不经过模型，所以不会出现"理由说相关但其实是随机排序"。没有引入"引用量"因子：arXiv API 不返回被引次数，要加就得再接 Semantic Scholar/OpenAlex，这里如实只做三因子。
 
 **③ 引用含金量**。`citation_quality.py` 只做确定性统计：正文 `[n]` 出现次数、所在章节（方法/实验为强信号，引言/相关工作为弱信号）、是否只出现在 `[1–7]` 这类成串引用里、引用句中是否有 "we use / follow / outperform / 采用 / 对比" 等线索词。加权后做饱和映射（`score = raw/(raw+1.5)`）得到 0–1 分与四档标签：核心 / 一般 / 应付式 / 未被正文引用，并附最早一条引用它的原句与页码。实测《Attention Is All You Need》40 条参考文献：**核心 10、一般 24、应付式 6、未被正文引用 0**。
 
@@ -501,7 +509,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 ## 6.2 测试方法
 
 - **真实语料回归**：用 v1/v7 两版论文覆盖解析、去重、检索、翻译、对比全链路。
-- **离线自动化回归**：`backend/tests/` 的 73 个用例（22 条接口级 + 7 条图谱 + 15 条工具/Agent + 19 条论文发现 + 9 条未来工作 + 1 条扫描件 OCR 入库），用 `CHROMA_PATH` 指向临时目录、`OLLAMA_BASE_URL` 指向关闭端口强制走降级嵌入、`DEEPSEEK_API_KEY` 清空且用桩函数替换 `generate_answer`/`resolve_model`，因此不联网、不依赖 Ollama 与真实 Key；PDF 语料由 PyMuPDF 现场合成（标题页、三级标题、含"8 NVIDIA P100 GPUs"的表格、参考文献条目）。
+- **离线自动化回归**：`backend/tests/` 的 78 个用例（23 条接口级 + 7 条图谱 + 17 条工具/Agent + 21 条论文发现 + 9 条未来工作 + 1 条扫描件 OCR 入库），用 `CHROMA_PATH` 指向临时目录、`OLLAMA_BASE_URL` 指向关闭端口强制走降级嵌入、`DEEPSEEK_API_KEY` 清空且用桩函数替换 `generate_answer`/`resolve_model`，因此不联网、不依赖 Ollama 与真实 Key；PDF 语料由 PyMuPDF 现场合成（标题页、三级标题、含"8 NVIDIA P100 GPUs"的表格、参考文献条目）。
 - **降级验证**：把 `OLLAMA_BASE_URL` 指向关闭端口模拟"未启动 Ollama"；另用本地 mock 服务（实现 `/api/tags`、`/api/embed`、`/api/chat`）验证 Ollama 可用分支，避免依赖真实服务。
 - **对抗验证**：人为构造含错误数字的答案，检查核验是否判为"未支持"；构造未授权引用编号，检查是否被检出。
 - **边界验证**：615 页文档应被拒绝；空库生成框架应拒绝；损坏 PDF 应返回 400。
@@ -532,7 +540,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 | 可视化 | 10 行 × 5 列 CSV | 折线/雷达生成，图注含 -73.0% 与最陡区间 |
 | 可视化 | 3 类 × 数值 CSV | 柱状图生成，图注含最高/最低与极差占比 |
 | 前端 | 构建与静态检查 | `vite build` 339ms 通过；ESLint 0 error / 0 warning |
-| 自动化 | `python -m pytest`（73 用例） | 73 passed，17.9s，全程离线（含合成扫描件 OCR 入库） |
+| 自动化 | `python -m pytest`（78 用例） | 78 passed，16.36s，全程离线（含合成扫描件 OCR 入库） |
 | 自动化 | 原件留档与下载 | `/papers/status` 的 `files[]` 两条均 `downloadable=true`；`GET /papers/file/{sha256}` 返回 2,125,019 字节、头为 `%PDF-1.5`，与留档文件大小一致 |
 | 自动化 | 断言核验（对抗） | 正确数字判"支持"，伪造数字被标出，降级模式降为 `unverified` |
 | 自动化 | 鉴权开关 | 无 token / 错 token → 401；header 与 `?token=` 均 → 200；公开路径与 OPTIONS 预检放行 |
@@ -567,7 +575,7 @@ if request == "auto":                       return "deepseek" if key else ("loca
 
 - 后端 8 个模块均通过 AST 解析与导入检查；移除死代码（未调用的相似度函数、废弃的打分函数）与调试输出。
 - 前端通过 ESLint 全量检查：修复未使用变量、Hooks 依赖缺失、正则共享状态副作用等问题，达到 0 error / 0 warning。
-- **测试沉淀为可重复执行的套件**：手工回归只做过一次就没人再跑，因此把它固化成 `backend/tests/`（pytest 9.1.1，73 个用例）。约定是"每个后端能力至少有一条接口级用例，且用例必须离线可跑"——不联网、不要求 Ollama、不要求真实 Key，否则 CI 里必然被跳过。其中一条用例守的是**环境约束**而不是功能：两个 `requirements` 文件必须保持纯 ASCII，因为 pip 24.2 按系统 locale 解码需求文件，中文 Windows 的 GBK 遇到 UTF-8 中文注释会直接 `UnicodeDecodeError`（真机上踩过一次）。
+- **测试沉淀为可重复执行的套件**：手工回归只做过一次就没人再跑，因此把它固化成 `backend/tests/`（pytest 9.1.1，78 个用例）。约定是"每个后端能力至少有一条接口级用例，且用例必须离线可跑"——不联网、不要求 Ollama、不要求真实 Key，否则 CI 里必然被跳过。其中一条用例守的是**环境约束**而不是功能：两个 `requirements` 文件必须保持纯 ASCII，因为 pip 24.2 按系统 locale 解码需求文件，中文 Windows 的 GBK 遇到 UTF-8 中文注释会直接 `UnicodeDecodeError`（真机上踩过一次）。
 - **CI 守住回归线**：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 两个 job，后端跑 `pip install -r requirements-dev.txt` + `pytest`，前端跑 `npm ci` + `npm run lint` + `npm run test:precheck` + `npm run build`，任何一步失败即红。前端那条查重回归是纯 Node 脚本（不依赖浏览器），因为"空库首次上传两个版本要不要提示"这种判断只发生在浏览器侧的批次内部，用接口测不到。
 - 提交历史按"依赖与环境 → 解析 → 去重 → 检索核验 → 翻译 → 写作 → 图表 → 接口 → 前端 → 安全与留档 → 测试与 CI → 文档"的依赖顺序组织，每类改动单独成 Commit，便于回溯每一层能力的引入时间。
 
@@ -688,7 +696,7 @@ Render 免费层可直接用仓库里的 `render.yaml`（New → Blueprint → �
 | 无 Ollama 自动降级 | 无 GPU / 无本地模型的可用性 | 4.2 集成方式、6.3 测试结果 | 关端口后仍能索引与作答，后端标识为 `hash` |
 | 章节渐进翻译 | 长文档阅读节奏与等待时长 | 5.6 翻译与中英对照 | 首次 37 次调用、二次 0 次（缓存命中） |
 | 原件留档与令牌守卫 | 交付级可用性与安全边界 | 3.4、3.6、6.3 | `downloadable` 标记、401/200 四种鉴权用例 |
-| 离线可测的 AI 链路 | 回归只能人工跑一次 | 6.2、6.3、6.4 | 73 个用例 17.9s 全程离线通过，CI 双流水线 |
+| 离线可测的 AI 链路 | 回归只能人工跑一次 | 6.2、6.3、6.4 | 78 个用例 16.36s 全程离线通过，CI 双流水线 |
 
 上表只列可以复现的部分。扫描件的表格结构还原、公式的像素级重建、拓扑图的真实渲染都没有做到，已在 6.6 逐一列为已知限制，不计入创新点。
 
@@ -698,7 +706,7 @@ Render 免费层可直接用仓库里的 `render.yaml`（New → Blueprint → �
 
 ## 8.1 总结
 
-ResearchPilot 已完成从 PDF 到可核对知识的完整链路：结构化解析解决"看得懂结构"，锚点检索解决"找得到证据"，断言核验解决"敢不敢相信"，翻译与双栏对照解决"读得下去"，写作 Copilot 与数据可视化解决"用得上"。工程上以 7718 行后端与 4294 行前端实现 35 个接口与 6 个界面，在无 GPU、无本地模型的环境下仍可完整运行，并在真实论文上完成了端到端回归；同时以 73 个离线用例 + 9 条前端查重断言 + CI 双流水线把回归固化为可重复执行的流程。
+ResearchPilot 已完成从 PDF 到可核对知识的完整链路：结构化解析解决"看得懂结构"，锚点检索解决"找得到证据"，断言核验解决"敢不敢相信"，翻译与双栏对照解决"读得下去"，写作 Copilot 与数据可视化解决"用得上"。工程上以 7718 行后端与 4294 行前端实现 36 个接口与 6 个界面，在无 GPU、无本地模型的环境下仍可完整运行，并在真实论文上完成了端到端回归；同时以 78 个离线用例 + 9 条前端查重断言 + CI 双流水线把回归固化为可重复执行的流程。
 
 过程中也暴露出若干真实问题并已修复：文末参考文献被并入最后一节、同页多章节的后续节为空、降级模式下核验误判、翻译等待过长、图表页无法滚动、开启令牌后 CORS 预检被拦、空库首次上传同一论文的两个版本时查重失灵（检查只查已入库数据，同批次两份互相看不见）。这些问题构成了后续版本的回归用例。
 

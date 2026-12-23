@@ -9,7 +9,7 @@
 ---
 
 > 交付文档：技术文档见 [`docs/ResearchPilot-technical-doc.pdf`](docs/ResearchPilot-technical-doc.pdf)（30 页），
-> 作品介绍文档见 [`docs/ResearchPilot-project-intro.pdf`](docs/ResearchPilot-project-intro.pdf)（12 页），
+> 作品介绍文档见 [`docs/ResearchPilot-project-intro.pdf`](docs/ResearchPilot-project-intro.pdf)（13 页），
 > 源文件为 [`docs/technical-doc.md`](docs/technical-doc.md)，由 [`docs/md_to_pdf.py`](docs/md_to_pdf.py) 渲染。
 > 直链下载：<https://raw.githubusercontent.com/Senven1006/ResearchPilot/main/docs/ResearchPilot-technical-doc.pdf>
 
@@ -25,10 +25,10 @@
 | 翻译 | 划词翻译、按章节渐进翻译（读完一节点「继续翻译」）、中英双栏联动滚动；公式与文献保持原文 |
 | 写作 Copilot | 由 idea 生成 Abstract / Introduction / Related Work 框架（参考文献仅取自库内真实论文）、生成 Mermaid / Graphviz / TikZ / Matplotlib 拓扑图脚本、中→英学术翻译 |
 | 数据可视化 | CSV 列画像、统计表、折线 / 柱状 / 三维透视雷达图（SVG）、由数据统计量确定性生成的学术图注 |
-| 引用图谱 | 用 arXiv 编号与参考文献条目建库内引用边（NetworkX），算 PageRank / 入度 / 共被引，输出「基石论文」与图谱驱动的综述骨架（基石文献 → 方法演化 → 库内引用关系 → 研究缺口）；**前端「学术图谱」页**用 Canvas 自绘力导向网络：节点大小=PageRank、颜色分基石/普通/外部、支持悬停、点击详情、年份过滤与一键生成综述 |
+| 引用图谱 | 用 arXiv 编号与参考文献条目建库内引用边（NetworkX），算 PageRank / 入度 / 共被引，输出「基石论文」与图谱驱动的综述骨架（基石文献 → 方法演化 → 库内引用关系 → 研究缺口）；**前端「引用关系图」页**用 Canvas 自绘力导向网络：节点大小=PageRank、颜色分基石/普通/外部、支持悬停、点击详情、年份过滤与一键生成综述 |
 | 研究前沿 | 从 Future Work / Conclusion / Discussion 抽 idea（引文逐字校验），与更晚的库内论文比对，给出「存在较强后续解决证据 / 发现部分相关后续工作 / 当前文献库未发现解决证据」三档，每条附证据句与页码 |
 | 论文发现 | arXiv 分类/关键词抓取（SQLite 存储，每日自动追踪 + 手动刷新）、按「相关性 + 时效 + 开源代码」打分的推荐（附确定性理由与 GitHub 仓库核实状态）、点赞/踩反馈、引用含金量四档评分（核心/一般/应付式/未被正文引用）、按参考文献标题检索 arXiv 的下钻（命中需确认才入库，未命中明确标注） |
-| 工具注册表与 Agent | 把检索、图谱查询、arXiv 元数据、断言核验封装成 7 个带 JSON Schema 的工具（`GET /tools`），模型可自选调用（`POST /agent/ask`，最多 6 步）；**前端「Agent 助手」页**展示工具清单、逐步执行轨迹（工具 / 参数 / 观察）与最终答案 |
+| 工具注册表与 Agent | 把检索、图谱、arXiv、核验、**找新论文 feed、引用含金量、参考文献下钻、Future Work** 封装成 11 个带 JSON Schema 的工具（`GET /tools`）；模型先拆任务再自选调用（`POST /agent/ask` 默认 4 步、上限 6 步；`POST /agent/stream` SSE 实时推送计划与轨迹）；**前端「自动助手」页**展示工具清单、任务计划、每步对应的计划编号与观察 |
 
 ---
 
@@ -98,7 +98,7 @@ ResearchPilot/
 │   ├── drilldown.py         # 按参考文献标题检索 arXiv + 模糊匹配
 │   ├── future_work.py       # Future Work 抽取 + 对照后续论文判「是否有后续解决证据」
 │   ├── db.py                # SQLite：feed 条目与点赞/踩
-│   ├── tools.py             # 7 个带 JSON Schema 的工具 + 模型自选调用的有界循环
+│   ├── tools.py             # 11 个带 JSON Schema 的工具 + 规划/自选调用的有界循环
 │   ├── fetch_arxiv_corpus.py # 下载并索引一批 arXiv 论文（建图/评测语料）
 │   ├── bench_long_document.py  # 长文档压测：切块 / 索引 / 分级加载 / 内存
 │   ├── tests/               # 离线接口用例（pytest）
@@ -108,9 +108,9 @@ ResearchPilot/
 │   ├── src/App.jsx          # 主界面：问答、上传、对比开关、核验展示、面板调度
 │   ├── src/StructurePanel.jsx  # 结构化阅读与双语对照面板
 │   ├── src/WritingPanel.jsx    # 写作 Copilot 面板
-│   ├── src/GraphPanel.jsx      # 学术图谱：Canvas 力导向引用网络、基石节点、一键综述
-│   ├── src/AgentPanel.jsx      # Agent 助手：工具清单、执行轨迹时间线、答案
-│   ├── src/DiscoverPanel.jsx   # 论文发现：推荐列表、点赞踩、引用含金量、下钻入库
+│   ├── src/GraphPanel.jsx      # 引用关系图：Canvas 力导向引用网络、基石节点、一键综述
+│   ├── src/AgentPanel.jsx      # 自动助手：工具清单、任务计划、执行轨迹时间线、答案
+│   ├── src/DiscoverPanel.jsx   # 找新论文：推荐列表、点赞踩、引用含金量、下钻入库
 │   ├── src/precheck.js      # 上传前的批次内查重（同批多版本）
 │   ├── src/App.css / index.css
 │   ├── vite.config.js       # /api → 127.0.0.1:8000 代理
@@ -193,31 +193,34 @@ npm run dev                     # 默认 http://localhost:5173
 2. 问「训练用的 GPU 型号和数量是多少」→ 证据卡片应指向 `6.1 Machine Translation · 第 7 页`，核验面板显示支持度。
 3. 打开「结构化解析」→ 查看标题树 / 表格 / 图表 / 公式 / 参考文献。
 4. 点「中英对照」→ 当前章节先出译文，读完点「继续翻译」译下一节。
-5. 侧栏「写作辅助」→ 生成框架（参考文献来自库内论文）；「数据图表」上传 `samples/training-log.csv` → 一张表出**折线 + 柱状 + 三维雷达**三张图与确定性图注（示例见下表）。
+5. 侧栏「写作助手」→ 生成框架（参考文献来自库内论文）；「数据图表」上传 `samples/training-log.csv` → 一张表出**折线 + 柱状 + 三维雷达**三张图与确定性图注（示例见下表）。
 6. 侧栏论文列表里，每篇论文名右侧有一个下载图标（鼠标移上去才显示）→ 点它取回入库时留档的原始 PDF（见 §6 的 `/papers/file/{sha256}`）。
-   `samples/training-log.csv` 是 12 行 × 6 列的训练日志（`epoch, phase, train_loss, val_loss, bleu, learning_rate`），上传后返回：折线「train_loss 随 epoch 下降 3.42 → 0.82（-76.0%），最陡区间 1 → 2」、柱状「warmup 2.86 / anneal 0.897，极差 1.96」、雷达「6 组记录 × 4 指标归一化对比」。列结构决定图表类型：单调数值列作横轴 → 折线；存在类别列 → 柱状；多数值列 → 雷达。
-7. 长文档鲁棒性（可选，约 90 秒）：拿一本 500 页以上的书跑一遍压测，验证切块、索引、分级加载与内存。
-8. 侧栏「引用关系图」→ 看谁引用了谁：圆点越大越关键，紫色是被引最多的核心论文；可拖动缩放、年份过滤，右侧能生成综述提纲。
-9. 侧栏「自动助手」→ 输入「库里有哪几篇论文？其中哪篇被引最多？」→ 看它先调 `list_papers`、再调 `citation_graph`，每一步的工具、参数与观察都可展开核对。
-10. 侧栏「找新论文」→ 拉取最新 arXiv 论文并按相关性推荐、看引用质量、顺着参考文献找原文。
+7. 侧栏「引用关系图」→ 看谁引用了谁：圆点越大越关键，紫色是被引最多的核心论文；可拖动缩放、年份过滤，右侧能生成综述提纲。
+8. 侧栏「自动助手」→ 输入「库里有哪几篇论文？其中哪篇被引最多？」→ 看它先拆计划、再调 `list_papers` / `citation_graph`，每一步的工具、参数、观察都可展开核对，并标出对应计划第几步。
+9. 侧栏「找新论文」→ 看每日自动追踪的 arXiv 推荐（相关性/时效/开源代码 + GitHub 核实状态），看引用质量、顺着参考文献找原文。
+10. 长文档鲁棒性：线上实例已预置 541 页教材，直接选它提问或切到「结构化解析」即可验证；本地压测步骤与实测数据见 §4.4.1。
 
-   ```bat
-   cd ResearchPilot\backend
-   .venv\Scripts\python.exe bench_long_document.py "D:\影音\UnderstandingDeepLearning_13_10_23_C.pdf"
-   ```
+#### 4.4.1 长文档压测：541 页教材（可选）
 
-   **本机实测**（`UnderstandingDeepLearning_13_10_23_C.pdf`，541 页 / 21.3 MB / sha256 `1fe54824c54c…`，无 GPU，降级哈希嵌入）：
+`samples/training-log.csv` 是 12 行 × 6 列的训练日志（`epoch, phase, train_loss, val_loss, bleu, learning_rate`），上传后返回：折线「train_loss 随 epoch 下降 3.42 → 0.82（-76.0%），最陡区间 1 → 2」、柱状「warmup 2.86 / anneal 0.897，极差 1.96」、雷达「6 组记录 × 4 指标归一化对比」。列结构决定图表类型：单调数值列作横轴 → 折线；存在类别列 → 柱状；多数值列 → 雷达。
 
-   | 维度 | 实测数值 |
-   |---|---|
-   | 切块 | 541 页 → **2111** 块，平均 708 字 / 中位 800 字，单页平均 3.94 块，耗时 **1.2 s** |
-   | 索引构建 | 端到端（解析 + 结构单元 + 向量）**73 s**：2111 条段落向量 + **6643** 个结构化单元 |
-   | 解析覆盖 | 节 181 / 表 6 / 图 404 / 式 1086 / 文献 1，原件留档成功 |
-   | 分级加载 | 全文 1,494,883 字 → 结构树 30,434 字（2.04%）→ 单节平均 1,097 字 → 证据包 **996 字（0.067%）**，压缩约 **1500 倍** |
-   | 检索延迟 | 向量 40 + 关键词 40 召回融合取 4 条证据，**0.52 s** |
-   | 资源占用 | 峰值 RSS **664 MB**（基线 158 MB，增量 506 MB）；**显存 0**——解析、嵌入、检索全在 CPU |
+```bat
+cd ResearchPilot\backend
+.venv\Scripts\python.exe bench_long_document.py "D:\影音\UnderstandingDeepLearning_13_10_23_C.pdf"
+```
 
-   说明：耗时随页数近似线性（120 页合成书籍 11.1 s → 541 页真实书籍 73 s，约 0.13 s/页）；单文档硬上限 600 页，615 页会被拒绝（413）。本书标题树有并节现象，最大单节 29 万字符，按节浏览的粒度会变粗。完整输出见 [`docs/long-doc-bench.md`](docs/long-doc-bench.md)。
+**本机实测**（`UnderstandingDeepLearning_13_10_23_C.pdf`，541 页 / 21.3 MB / sha256 `1fe54824c54c…`，无 GPU，降级哈希嵌入）：
+
+| 维度 | 实测数值 |
+|---|---|
+| 切块 | 541 页 → **2111** 块，平均 708 字 / 中位 800 字，单页平均 3.94 块，耗时 **1.2 s** |
+| 索引构建 | 端到端（解析 + 结构单元 + 向量）**73 s**：2111 条段落向量 + **6643** 个结构化单元 |
+| 解析覆盖 | 节 181 / 表 6 / 图 404 / 式 1086 / 文献 1，原件留档成功 |
+| 分级加载 | 全文 1,494,883 字 → 结构树 30,434 字（2.04%）→ 单节平均 1,097 字 → 证据包 **996 字（0.067%）**，压缩约 **1500 倍** |
+| 检索延迟 | 向量 40 + 关键词 40 召回融合取 4 条证据，**0.52 s** |
+| 资源占用 | 峰值 RSS **664 MB**（基线 158 MB，增量 506 MB）；**显存 0**——解析、嵌入、检索全在 CPU |
+
+说明：耗时随页数近似线性（120 页合成书籍 11.1 s → 541 页真实书籍 73 s，约 0.13 s/页）；单文档硬上限 600 页，615 页会被拒绝（413）。本书标题树有并节现象，最大单节 29 万字符，按节浏览的粒度变粗。完整输出见 [`docs/long-doc-bench.md`](docs/long-doc-bench.md)。
 
 ### 4.5 本地测试与 CI
 
@@ -226,7 +229,7 @@ npm run dev                     # 默认 http://localhost:5173
 ```bash
 cd ResearchPilot/backend
 pip install -r requirements-dev.txt      # 含 pytest
-python -m pytest                         # 73 个用例，约 17.9 秒
+python -m pytest                         # 78 个用例，约 16.36 秒
 ```
 
 覆盖范围：健康检查与降级后端、结构化解析（标题树 / 参考文献切分）、入库与原件留档、内容级去重、问答证据与断言核验（含刻意答错数字被标出）、划词翻译与缓存、分章节翻译的缓存命中、CSV 图表生成、非 CSV 拒绝、库内文献回填、越界引用检测、鉴权开关（无 token / 错 token / header / `?token=` 四种情况）、`/api` 前缀改写、演示数据生成、引用图谱（建边/PageRank/共被引/综述骨架）、工具注册表与 Agent 循环（含参数校验、arXiv 缓存、步数上限）。
@@ -268,8 +271,9 @@ npm run build
 
 - 前端请求统一走 `/api/*`，后端用中间件剥前缀转发，**同源、无需 CORS**，一套构建产物在本地 vite（代理）与线上单容器（改写）都能用
 - `DEMO_SEED=1`：空库自动灌入一篇"系统生成的示例论文"，评审打开即可提问
-- `MAX_PAGES` **按部署档位取值**：默认 600（本机）、阿里云 2 核 2 GiB 线上 200、免费小内存实例（如 Render 512 MB）80；超限统一返回 413 而不是 OOM
+- `MAX_PAGES` **按部署档位取值**：默认 600（本机与阿里云 2 核 2 GiB 线上，已预置 541 页教材）、免费小内存实例（如 Render 512 MB）80；超限统一返回 413 而不是 OOM
 - 服务以 `--restart unless-stopped` 常驻，数据卷 `researchpilot-data:/data`；阿里云学生机 2 GiB 内存建议先加 2 GiB swap
+- **预置演示数据**：541 页教材《Understanding Deep Learning》、v7 Transformer（`1706.03762v7.pdf`）、一批已抓取的 arXiv feed（含自动追踪配置）；用 `tools/seed_online_demo.py` 可幂等地补齐/核验这三类数据
 
 本地模拟线上运行方式（无需 Docker）：
 
@@ -340,7 +344,7 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 | 原件 | `GET /papers/file/{sha256}` | 取回入库时留档的原始 PDF（sha256 为 64 位十六进制，缺失返回 404） |
 | 去重 | `POST /papers/duplicates/check-file`、`GET /papers/duplicates/check`、`POST /papers/duplicates/semantic-check` | 字节去重、arXiv 版本、正文语义比对 |
 | 解析 | `POST /papers/parse`、`POST /papers/structure`、`GET /papers/structure/{id}`、`GET /papers/structure/{id}/figures/{name}` | 文本抽取、结构化解析、结果缓存、图表图片 |
-| 问答 | `POST /papers/ask` | `mode=single\|compare`，返回证据、断言核验、覆盖率 |
+| 问答 | `POST /papers/ask`、`POST /papers/ask/stream` | `mode=single\|compare`，返回证据、断言核验、覆盖率；流式版按 `evidence → token → verification → done` 推送 |
 | 翻译 | `POST /translate`、`POST /papers/structure/{id}/translate` | 划词翻译、分章节翻译（带缓存） |
 | 写作 | `POST /writing/outline`、`POST /writing/diagrams`、`POST /writing/translate` | 论文框架、拓扑图脚本、学术英文 |
 | 可视化 | `POST /dataviz/report`、`GET /dataviz/charts/{stem}/{name}` | CSV → 画像 / 表格 / SVG 图表 / 图注 |
@@ -361,18 +365,15 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 6. 拓扑图脚本只做静态语法校验，本机不执行 LaTeX / Graphviz / Matplotlib 渲染。
 7. **降级模式的检索质量**：离线哈希嵌入是词袋级别的替代方案，比 `nomic-embed-text` 弱（同义改写、跨语言提问的召回会变差），但索引、检索、去重、核验流程完全可用。启动 Ollama 后重新索引即可切回语义嵌入（旧数据保留在 `*_hash` 集合中，互不影响）。
 8. 降级模式下 `research_papers` 与 `research_papers_hash` 是两套索引：切换到 Ollama 后需要**重新索引**才能在语义空间下检索。
-9. **长文档解析是同步请求**：几百页的 PDF 解析期间 HTTP 连接会一直占着（120 页约 11 秒，尚可接受；更长的文档体验会变差）。后台任务队列 + 进度轮询 + 取消还没做，属于下一步工作。
+9. **长文档解析与入库是同步请求**：解析、索引都在请求内完成（120 页约 11 秒、541 页约 73 秒），期间 HTTP 连接一直占着，没有进度条与取消；后台任务队列 + 进度轮询还没做。
 10. 原件留档会额外占用磁盘（一份 PDF 存一份），目前没有自动清理策略，需要手动清 `data/papers/`。
-11. **长文档入库是同步请求**：541 页实测约 73 秒，期间 HTTP 连接一直占着，没有进度条与取消；后台任务队列还没做。单文档上限 600 页（公网小内存实例通过 `MAX_PAGES` 收紧）。
-12. **标题树在超大文档上会并节**：541 页的书有 181 节，但最大单节达 29 万字符（全书性章节），按节浏览的粒度会变粗；正文检索仍按单元进行，不受影响。
-13. **在线演示实例的资源受限**：阿里云 ECS 2 核 2 GiB、`MAX_PAGES=200`，541 页教材在线上传不了（本地可跑）；若换成 512 MB 的免费实例，需把 `MAX_PAGES` 收到 80 并注意冷启动。
-17. **鉴权与限流**：默认不开令牌（单机/内网自用）；公网实例已可被任何人上传与提问，会消耗 API 额度，长期开放建议加限流与上传大小限制。
+11. **标题树在超大文档上会并节**：541 页的书有 181 节，但最大单节达 29 万字符（全书性章节），按节浏览的粒度会变粗；正文检索仍按单元进行，不受影响。
+12. **在线演示实例的资源受限**：阿里云 ECS 2 核 2 GiB，已按 `MAX_PAGES=600` 配置并预置 541 页教材；内存余量不大，并发提问 / 翻译时会变慢。若换成 512 MB 的免费实例，需把 `MAX_PAGES` 收到 80 并注意冷启动。
+13. **鉴权与限流**：默认不开令牌（单机/内网自用）；公网实例已可被任何人上传与提问，会消耗 API 额度，长期开放建议加限流与上传大小限制。
 14. **引用图谱的质量取决于参考文献切分**：双栏论文的参考文献有时会并成一大块（实测 21 篇语料里 23 条引用来自这种合并块），这类条目只用于连边、不生成单条文献节点；抽不到 arXiv 编号的条目按标题建外部节点，只参与共被引统计。
 15. **基石论文依赖库内规模**：图谱只在"已入库论文"之间建边，库越小结论越不稳；当前 21 篇语料里 Bahdanau（2014）被 5 篇引用、LayerNorm 被 3 篇引用，共被引强对只有 2 组。
-17. **论文发现依赖 arXiv 可达**：`POST /feed/refresh` 与下钻检索都走 `export.arxiv.org`，网络不通时返回 400 并保留上次结果；推荐公式没有引入"引用量"因子（arXiv API 不返回被引次数），只有相关性 / 时效 / 代码三项。
-18. **评测范围有限**：gold set 36 题、单领域（21 篇 NLP/注意力论文）、单篇内提问，跨学科与跨论文问题未覆盖；哈希嵌入下 `verify_claims` 走 `numeric_only`，`supported_rate` 不适用；关键词定页会在关键词高频出现时放宽召回，因此 Recall 是偏乐观的上界。
-
----
+16. **论文发现依赖 arXiv 可达**：`POST /feed/refresh` 与下钻检索都走 `export.arxiv.org`，网络不通时返回 400 并保留上次结果；推荐公式没有引入"引用量"因子（arXiv API 不返回被引次数），只有相关性 / 时效 / 代码三项。
+17. **评测范围有限**：gold set 36 题、单领域（21 篇 NLP/注意力论文）、单篇内提问，跨学科与跨论文问题未覆盖；哈希嵌入下 `verify_claims` 走 `numeric_only`，`supported_rate` 不适用；关键词定页会在关键词高频出现时放宽召回，因此 Recall 是偏乐观的上界。
 
 ## 8. 团队信息
 

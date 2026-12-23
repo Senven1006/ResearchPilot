@@ -415,3 +415,34 @@ def test_graph_review_rejects_empty_library(client, tmp_path, monkeypatch):
     response = client.post("/graph/review", json={"topic": "任意主题"})
     assert response.status_code == 400
     assert "没有可用于建图" in response.json()["detail"]
+
+
+def test_ask_stream_event_order(client, offline_models, pdf_bytes, monkeypatch):
+    client.post("/papers/index", files={"file": ("attention.pdf", pdf_bytes, "application/pdf")})
+
+    async def fake_stream(prompt: str, model: str):
+        for chunk in ("稀疏注意力", "降低了长上下文成本。"):
+            yield chunk
+
+    monkeypatch.setattr(main, "generate_answer_stream", fake_stream)
+
+    response = client.post("/papers/ask/stream", json={
+        "question": "论文用了什么注意力？", "filename": "attention.pdf", "verify": True,
+    })
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+    events = []
+    for line in response.text.splitlines():
+        if line.startswith("data: "):
+            events.append(json.loads(line[6:]))
+    types = [event["type"] for event in events]
+    assert types[0] == "evidence"
+    assert "token" in types
+    assert types.index("verification") > types.index("token")
+    assert types[-1] == "done"
+    assert "".join(e["text"] for e in events if e["type"] == "token") == "稀疏注意力降低了长上下文成本。"
+    evidence_event = events[0]
+    assert evidence_event["evidence"]
+    verification = events[-2]
+    assert verification["verification"]["mode"] in {"numeric_only", "semantic", "skipped"}

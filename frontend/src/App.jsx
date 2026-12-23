@@ -1,4 +1,5 @@
 import { apiFetch, withToken } from './api'
+import { readSse } from './sse'
 import { detectBatchConflicts } from './precheck'
 
 import { useEffect, useRef, useState } from 'react'
@@ -529,6 +530,8 @@ async function loadLibrary() {
 }
 
 useEffect(() => {
+  // 页面加载时拉一次状态，并定时刷新健康检查（数据加载，不是同步渲染副作用）
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   loadHealth()
   loadLibrary()
   const timer = setInterval(loadHealth, 15000)
@@ -752,7 +755,10 @@ useEffect(() => {
       return
     }
 
-    setMessages(prev => [...prev, { role: 'user', content: text }])
+    setMessages(prev => [...prev, { role: 'user', content: text }, {
+      role: 'assistant', content: '', sources: [], verification: null,
+      abstained: false, coverage: null, generationError: '', streaming: true,
+    }])
     setQuestion('')
     setLoading(true)
     setNotice('')
@@ -772,44 +778,65 @@ useEffect(() => {
           filename: activePaper?.name ?? null,
         }
 
+    // 只更新最后一条仍在流式输出的助手消息
+    const patchAssistant = (patch) => {
+      setMessages(prev => {
+        const next = [...prev]
+        for (let index = next.length - 1; index >= 0; index -= 1) {
+          if (next[index].role === 'assistant' && next[index].streaming) {
+            next[index] = {
+              ...next[index],
+              ...(typeof patch === 'function' ? patch(next[index]) : patch),
+            }
+            break
+          }
+        }
+        return next
+      })
+    }
+
+    let streamError = ''
     try {
-      const res = await apiFetch(`${API}/papers/ask`, {
+      const res = await apiFetch(`${API}/papers/ask/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify(payload),
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || '问答请求失败')
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}))
+        throw new Error(data.detail || '问答请求失败')
+      }
 
-      const answer =
-        data.answer ||
-        data.message ||
-        data.response ||
-        data.result ||
-        '（模型未返回内容）'
-
-      setMessages(prev => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: typeof answer === 'string' ? answer : JSON.stringify(answer, null, 2),
-          sources: data.evidence || data.sources || [],
-          verification: data.verification || null,
-          abstained: Boolean(data.abstained),
-          coverage: data.coverage || null,
-          generationError: data.error || '',
-        },
-      ])
+      await readSse(res, (event) => {
+        if (event.type === 'evidence') {
+          patchAssistant({ sources: event.evidence || [] })
+        } else if (event.type === 'token') {
+          patchAssistant(prev => ({ content: (prev.content || '') + (event.text || '') }))
+        } else if (event.type === 'verification') {
+          patchAssistant({
+            verification: event.verification || null,
+            abstained: Boolean(event.abstained),
+            coverage: event.coverage || null,
+            generationError: event.error || '',
+            model: event.model || '',
+          })
+        } else if (event.type === 'error') {
+          streamError = event.detail || '问答生成失败'
+          patchAssistant({ generationError: streamError, abstained: true })
+        }
+      })
     } catch (error) {
-      setMessages(prev => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: `请求失败：${error.message}\n\n请确认后端仍在运行，并检查 /papers/ask 接口的请求字段格式。`,
-          error: true,
-        },
-      ])
+      streamError = error.message || '问答请求失败'
+      patchAssistant({
+        content: `请求失败：${streamError}\n\n请确认后端仍在运行，并检查 /papers/ask/stream 接口。`,
+        error: true,
+        streaming: false,
+      })
     } finally {
+      patchAssistant(prev => ({
+        streaming: false,
+        content: prev.content || (streamError ? `请求失败：${streamError}` : '（模型未返回内容）'),
+      }))
       setLoading(false)
     }
   }
@@ -1038,7 +1065,7 @@ useEffect(() => {
                         {message.role === 'assistant' ? 'ResearchPilot' : '你'}
                       </div>
                       <div className="message-content">
-                        <MessageContent content={message.content} messageIndex={index} />
+                        <MessageContent content={message.content || (message.streaming ? '正在检索与思考…' : '')} messageIndex={index} />
                       </div>
                       
 {message.sources?.length > 0 && (
@@ -1159,7 +1186,7 @@ useEffect(() => {
                     {message.role === 'user' && <div className="user-avatar">你</div>}
                   </div>
                 ))}
-                {loading && (
+                {loading && !messages.some(message => message.streaming) && (
                   <div className="message-row assistant">
                     <div className="message-avatar"><Sparkles size={15} /></div>
                     <div className="message-bubble">

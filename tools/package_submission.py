@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,109 @@ DESKTOP = Path.home() / "Desktop"
 GUIDE = "00-先点我.md"
 
 ONLINE_URL = "http://114.55.81.188:8000"
+
+
+
+
+# ---------------------------------------------------------------- 代码统计同步
+
+EXCLUDED_MODULES = {"bench_long_document.py", "fetch_arxiv_corpus.py", "demo_seed.py"}
+
+
+def collect_stats() -> dict:
+    """从源码与测试里统计数字，避免文档里的用例数 / 接口数 / 工具数各写各的。"""
+    backend = ROOT / "backend"
+    main_text = (backend / "main.py").read_text(encoding="utf-8")
+    tools_text = (backend / "tools.py").read_text(encoding="utf-8")
+
+    tests = 0
+    duration = "?"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest"],
+            cwd=backend, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=240,
+        )
+        match = re.search(r"(\d+) passed.*?in ([\d.]+)s", proc.stdout)
+        if match:
+            tests = int(match.group(1))
+            duration = match.group(2)
+    except Exception as exc:  # noqa: BLE001
+        print(f"警告：测试统计失败（{exc}），改用静态计数")
+
+    if not tests:
+        tests = sum(
+            1 for path in (backend / "tests").glob("test_*.py")
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("def test_")
+        )
+
+    tools_block = tools_text.split("TOOL_SPECS: list[dict] = [", 1)[1].split("SPEC_BY_NAME", 1)[0]
+    default_steps = re.search(r"DEFAULT_MAX_STEPS = (\d+)", tools_text)
+    max_steps = re.search(r"MAX_STEPS_LIMIT = (\d+)", tools_text)
+    return {
+        "tests": tests,
+        "duration": duration,
+        "routes": len(re.findall(r"@app\.(?:get|post|put|delete)\(", main_text)),
+        "tools": len(re.findall(r'"name": "', tools_block)),
+        "modules": len([
+            path for path in backend.glob("*.py")
+            if path.name not in EXCLUDED_MODULES
+        ]),
+        "default_steps": int(default_steps.group(1)) if default_steps else 4,
+        "max_steps": int(max_steps.group(1)) if max_steps else 6,
+    }
+
+
+def sync_docs(stats: dict) -> None:
+    """把统计数字写回 README / 技术文档 / 作品介绍，让三份文档和代码一致。"""
+    rules: list[tuple[str, str]] = [
+        (r"（\d+ 用例）", f"（{stats['tests']} 用例）"),
+        (r"\d+ 个离线用例", f"{stats['tests']} 个离线用例"),
+        (r"\d+ 个用例", f"{stats['tests']} 个用例"),
+        (r"\d+ passed", f"{stats['tests']} passed"),
+        (r"(\d+ passed) / [\d.]+s", rf"\1 / {stats['duration']}s"),
+        (r"\d+ passed，[\d.]+s", f"{stats['tests']} passed，{stats['duration']}s"),
+        (r"\d+ 个用例 [\d.]+s", f"{stats['tests']} 个用例 {stats['duration']}s"),
+        (r"(\d+) 个用例 [\d.]+ 秒", f"{stats['tests']} 个用例 {stats['duration']} 秒"),
+        (r"(\d+) 个用例，约 [\d.]+ 秒", f"{stats['tests']} 个用例，约 {stats['duration']} 秒"),
+        (r"\d+ 个 HTTP 接口", f"{stats['routes']} 个 HTTP 接口"),
+        (r"\d+ 个接口", f"{stats['routes']} 个接口"),
+        (r"接口清单（\d+ 个）", f"接口清单（{stats['routes']} 个）"),
+        (r"\d+ 个路由", f"{stats['routes']} 个路由"),
+        (r"\d+ routes", f"{stats['routes']} routes"),
+        (r"\d+ 个后端模块", f"{stats['modules']} 个后端模块"),
+        (r"\d+ 个 Python 模块", f"{stats['modules']} 个 Python 模块"),
+        (r"能力层（\d+ 个模块）", f"能力层（{stats['modules']} 个模块）"),
+        (r"\d+ 个带 JSON Schema 的工具", f"{stats['tools']} 个带 JSON Schema 的工具"),
+        (r"\d+ 个工具", f"{stats['tools']} 个工具"),
+        (r"封装成 \d+ 个工具", f"封装成 {stats['tools']} 个工具"),
+        (r"把 \d+ 个工具", f"把 {stats['tools']} 个工具"),
+        (r"(\d+) 个工具注册", f"{stats['tools']} 个工具注册"),
+        (r"默认 \d+ 步、最多 \d+ 步", f"默认 {stats['default_steps']} 步、最多 {stats['max_steps']} 步"),
+        (r"默认 \d+ 步（上限 \d+ 步）", f"默认 {stats['default_steps']} 步（上限 {stats['max_steps']} 步）"),
+        (r"最多 \d+ 步（上限 \d+ 步）", f"最多 {stats['default_steps']} 步（上限 {stats['max_steps']} 步）"),
+    ]
+    for relative in ("README.md", "docs/technical-doc.md", "docs/project-intro.md"):
+        path = ROOT / relative
+        text = path.read_text(encoding="utf-8")
+        for pattern, replacement in rules:
+            text = re.sub(pattern, replacement, text)
+        path.write_text(text, encoding="utf-8")
+
+
+def rebuild_docs() -> None:
+    """文档数字改完后重生成两份 PDF（与提交包内的 PDF 保持一致）。"""
+    subprocess.run([sys.executable, "docs/md_to_pdf.py"], cwd=ROOT, check=True)
+    subprocess.run([
+        sys.executable, "docs/md_to_pdf.py",
+        "--source", "project-intro.md",
+        "--out", "ResearchPilot-project-intro.pdf",
+        "--title", "ResearchPilot 作品介绍文档",
+        "--cover-kind", "作品介绍文档",
+        "--subtitle", "项目详情、亮点、AI 技术落地与关键技术",
+        "--doc-type", "作品介绍文档（参赛提交）",
+    ], cwd=ROOT, check=True)
 
 
 def git(*args: str) -> str:
@@ -85,7 +189,7 @@ def build_summary() -> str:
     return "\n".join(lines)
 
 
-def readme_text(doc_pages: int) -> str:
+def readme_text(doc_pages: int, intro_pages: int, stats: dict) -> str:
     return f"""# 先点我 · ResearchPilot 作品提交包
 
 **在线演示：<{ONLINE_URL}>**（无需登录，打开即可用）
@@ -109,7 +213,7 @@ def readme_text(doc_pages: int) -> str:
 | 条目 | 内容 |
 |---|---|
 | `{GUIDE}` | 本说明 |
-| `01-文档/` | 技术文档 PDF（{doc_pages} 页）、作品介绍文档 PDF、项目材料汇总（README + 技术文档 + Git 记录） |
+| `01-文档/` | 技术文档 PDF（{doc_pages} 页）、作品介绍文档 PDF（{intro_pages} 页）、项目材料汇总（README + 技术文档 + Git 记录） |
 | `02-源码/` | 完整源码：`backend/`（FastAPI，含引用图谱）、`frontend/`（React 19）、`Dockerfile`、`render.yaml`、`docs/`、`samples/` |
 | `03-演示数据/` | 数据可视化演示用 CSV |
 
@@ -138,8 +242,9 @@ docker run -d -p 8000:8000 -e DEEPSEEK_API_KEY=sk-xxx -e DEMO_SEED=1 \\
 
 - 源码**不含任何密钥**：`.env` 未打包，请按 `backend/.env.example` 自行配置。
 - 没有本地 Ollama 时自动降级为内置哈希嵌入（384 维），功能完整、检索精度略降，界面会标注当前后端。
-- 单文档页数上限默认 600 页；线上实例为 2 核 2G，限制 `MAX_PAGES=200`。
-- 离线测试：`cd 02-源码/backend && python -m pytest` → 73 个用例，约 18 秒，不联网、不依赖模型。
+- 单文档页数上限默认 600 页；线上实例已按 600 页配置，并预置 541 页教材、v7 Transformer 与一批 arXiv feed。
+- 离线测试：`cd 02-源码/backend && python -m pytest` → {stats['tests']} 个用例，约 {stats['duration']} 秒，不联网、不依赖模型。
+- 代码实测统计：{stats['routes']} 个 HTTP 接口、{stats['tools']} 个 Agent 工具、{stats['modules']} 个后端模块（本文件由 `tools/package_submission.py` 自动统计并同步）。
 - 引用图谱：`GET /graph/summary`、`POST /graph/review`；建图用入库时落盘的解析缓存，无需重新解析。
 - 前端侧栏另有「引用关系图」「自动助手」「找新论文」三个入口：图谱可拖拽缩放、点圆点看被引次数；自动助手可展开每一步用了什么工具。
 """
@@ -165,11 +270,17 @@ def main() -> int:
     docs = STAGE / "01-文档"
     docs.mkdir()
 
+    stats = collect_stats()
+    sync_docs(stats)
+    rebuild_docs()
+    print("代码统计：", stats)
+
     tech_pdf = ROOT / "docs" / "ResearchPilot-technical-doc.pdf"
     intro_pdf = ROOT / "docs" / "ResearchPilot-project-intro.pdf"
     tech_pages = pdf_pages(tech_pdf)
     shutil.copy2(tech_pdf, docs / f"技术文档-{tech_pages}页.pdf")
-    shutil.copy2(intro_pdf, docs / "作品介绍文档-12页.pdf")
+    intro_pages = pdf_pages(intro_pdf)
+    shutil.copy2(intro_pdf, docs / f"作品介绍文档-{intro_pages}页.pdf")
 
     summary = build_summary()
     (docs / "项目材料汇总.md").write_text(summary, encoding="utf-8-sig")
@@ -193,7 +304,7 @@ def main() -> int:
     demo = STAGE / "03-演示数据"
     demo.mkdir()
     shutil.copy2(ROOT / "samples" / "training-log.csv", demo / "training-log.csv")
-    (STAGE / GUIDE).write_text(readme_text(tech_pages), encoding="utf-8")
+    (STAGE / GUIDE).write_text(readme_text(tech_pages, intro_pages, stats), encoding="utf-8")
 
     with zipfile.ZipFile(ZIP, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(STAGE.rglob("*")):

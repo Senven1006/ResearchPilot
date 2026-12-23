@@ -391,6 +391,48 @@ async def generate_answer(prompt: str, model: str) -> tuple[str, str]:
     )
 
 
+async def generate_answer_stream(prompt: str, model: str):
+    """流式生成：在线 DeepSeek 逐块产出；本地模型/其他情况整段产出一次。
+
+    产出的是纯文本增量，调用方负责累积，并在结束后做逐句核验。
+    """
+    if model == "deepseek":
+        if deepseek_client is None:
+            raise HTTPException(
+                status_code=503,
+                detail="未配置 DeepSeek API Key。请检查 backend/.env 并重启后端。",
+            )
+        try:
+            stream = await deepseek_client.chat.completions.create(
+                model=DEEPSEEK_MODEL,
+                messages=[{"role": "user", "content": prompt}],
+                stream=True,
+            )
+            async for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                content = getattr(delta, "content", None) if delta else None
+                if content:
+                    yield content
+            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "DeepSeek 流式调用失败。请检查模型名称、余额、网络和 API Key。"
+                    f"详情：{exc}"
+                ),
+            ) from exc
+
+    answer, _ = await generate_answer(prompt, model)
+    if answer:
+        yield answer
+
+
 async def read_pdf(file: UploadFile):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
@@ -1673,8 +1715,8 @@ def _compare_prompt(
 请作答。"""
 
 
-@app.post("/papers/ask")
-async def ask_paper(request: PaperQuestion):
+async def _prepare_ask(request: PaperQuestion) -> dict:
+    """问答与问答流式共用：校验、检索、证据、提示词与模型选择。"""
     if unit_store().count() == 0 and chunk_store().count() == 0:
         raise HTTPException(
             status_code=400,
@@ -1713,33 +1755,35 @@ async def ask_paper(request: PaperQuestion):
 
     if not retrieval["units"]:
         return {
-            "question": question,
-            "mode": mode,
-            "answer": "",
-            "abstained": True,
-            "evidence": [],
-            "sources": [],
-            "verification": {
-                "claims": [],
-                "mode": "skipped",
-                "grounding": {
-                    "total": 0, "supported": 0, "weak": 0,
-                    "unsupported": 0, "no_citation": 0, "unverified": 0,
-                    "numeric_issues": 0, "score": 0.0,
-                },
+            "early": {
+                "question": question,
+                "mode": mode,
+                "answer": "",
                 "abstained": True,
-            },
-            "coverage": {},
-            "retrieval": base_retrieval,
-            "message": (
-                "未检索到相关证据：请确认论文已用 structure=true 索引，"
-                "或缩小到具体论文后再问。"
-            ),
+                "evidence": [],
+                "sources": [],
+                "verification": {
+                    "claims": [],
+                    "mode": "skipped",
+                    "grounding": {
+                        "total": 0, "supported": 0, "weak": 0,
+                        "unsupported": 0, "no_citation": 0, "unverified": 0,
+                        "numeric_issues": 0, "score": 0.0,
+                    },
+                    "abstained": True,
+                },
+                "coverage": {},
+                "retrieval": base_retrieval,
+                "message": (
+                    "未检索到相关证据：请确认论文已用 structure=true 索引，"
+                    "或缩小到具体论文后再问。"
+                ),
+            }
         }
 
     evidence = []
     for index, unit in enumerate(retrieval["units"], start=1):
-        text = unit["text"]
+        text_item = unit["text"]
         evidence.append({
             "source_id": index,
             "filename": unit.get("filename") or "",
@@ -1750,31 +1794,46 @@ async def ask_paper(request: PaperQuestion):
             "anchor_label": unit.get("anchor_label") or "段落",
             "ref": unit.get("ref") or "",
             "year": unit.get("year") or 0,
-            "text": text,
-            "excerpt": text[:EVIDENCE_MAX_CHARS],
+            "text": text_item,
+            "excerpt": text_item[:EVIDENCE_MAX_CHARS],
             "score": unit.get("score", 0.0),
         })
 
     evidence_text = "\n\n".join(
         _format_evidence(item) for item in evidence
     )
-
     prompt = (
         _compare_prompt(question, evidence_text, filenames)
         if mode == "compare"
         else _single_prompt(question, evidence_text)
     )
-
-    # 显式选择了本地模型但不可用时，resolve_model 会自动回落到在线模型
     selected_model = await resolve_model(request.model)
+    return {
+        "question": question,
+        "mode": mode,
+        "filenames": filenames,
+        "evidence": evidence,
+        "retrieval": base_retrieval,
+        "prompt": prompt,
+        "selected_model": selected_model,
+    }
 
+
+@app.post("/papers/ask")
+async def ask_paper(request: PaperQuestion):
+    prepared = await _prepare_ask(request)
+    if "early" in prepared:
+        return prepared["early"]
+
+    evidence = prepared["evidence"]
     generation_error = ""
     try:
-        answer, actual_model = await generate_answer(prompt, selected_model)
+        answer, actual_model = await generate_answer(
+            prepared["prompt"], prepared["selected_model"]
+        )
     except Exception as exc:  # noqa: BLE001
-        # 模型调用失败时仍然把证据和锚点返回，前端可继续查看原文
         detail = getattr(exc, "detail", None) or str(exc)
-        answer, actual_model = "", selected_model
+        answer, actual_model = "", prepared["selected_model"]
         generation_error = str(detail)
 
     if request.verify and answer:
@@ -1789,7 +1848,6 @@ async def ask_paper(request: PaperQuestion):
                 )
                 for item in evidence
             },
-            # 降级模式没有语义嵌入，只做数字/引用核验，避免误判为编造
             semantic=embedding.current_backend() == "ollama",
         )
     else:
@@ -1811,8 +1869,8 @@ async def ask_paper(request: PaperQuestion):
         )
 
     return {
-        "question": question,
-        "mode": mode,
+        "question": prepared["question"],
+        "mode": prepared["mode"],
         "answer": answer,
         "model": actual_model,
         "evidence": evidence,
@@ -1821,12 +1879,128 @@ async def ask_paper(request: PaperQuestion):
         "abstained": verification.get("abstained", False),
         "error": generation_error,
         "coverage": coverage_by_paper,
-        "retrieval": base_retrieval,
+        "retrieval": prepared["retrieval"],
         "note": (
             "evidence 中的 page 是 PDF 页序，section 是标题树路径，"
             "ref 是表格/图表/公式/文献编号；verification 为逐句核验结果。"
         ),
     }
+
+
+def _sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@app.post("/papers/ask/stream")
+async def ask_paper_stream(request: PaperQuestion):
+    """问答流式版：evidence → token（逐块）→ verification → done。"""
+    async def event_generator():
+        try:
+            prepared = await _prepare_ask(request)
+        except HTTPException as exc:
+            yield _sse({"type": "error", "detail": str(exc.detail)})
+            yield _sse({"type": "done"})
+            return
+
+        if "early" in prepared:
+            early = prepared["early"]
+            yield _sse({
+                "type": "evidence",
+                "question": early["question"],
+                "mode": early["mode"],
+                "evidence": early["evidence"],
+                "retrieval": early["retrieval"],
+                "message": early.get("message", ""),
+            })
+            yield _sse({"type": "token", "text": early.get("message") or "（未检索到相关证据）"})
+            yield _sse({
+                "type": "verification",
+                "verification": early["verification"],
+                "abstained": True,
+                "coverage": early.get("coverage") or {},
+                "model": "",
+                "error": "",
+            })
+            yield _sse({"type": "done"})
+            return
+
+        evidence = prepared["evidence"]
+        yield _sse({
+            "type": "evidence",
+            "question": prepared["question"],
+            "mode": prepared["mode"],
+            "evidence": evidence,
+            "retrieval": prepared["retrieval"],
+        })
+
+        answer = ""
+        generation_error = ""
+        actual_model = prepared["selected_model"]
+        try:
+            async for chunk in generate_answer_stream(
+                prepared["prompt"], prepared["selected_model"]
+            ):
+                if not chunk:
+                    continue
+                answer += chunk
+                yield _sse({"type": "token", "text": chunk})
+        except Exception as exc:  # noqa: BLE001
+            detail = getattr(exc, "detail", None) or str(exc)
+            generation_error = str(detail)
+            actual_model = prepared["selected_model"]
+            yield _sse({"type": "error", "detail": generation_error})
+
+        if request.verify and answer:
+            verification = await verify_claims(
+                answer,
+                {item["source_id"]: item["text"] for item in evidence},
+                embed_texts,
+                evidence_locations={
+                    item["source_id"]: (
+                        f"{item['section']} 第{item['page']}页 "
+                        f"编号{item['ref']} 年份{item['year']}"
+                    )
+                    for item in evidence
+                },
+                semantic=embedding.current_backend() == "ollama",
+            )
+        else:
+            verification = {
+                "claims": [],
+                "mode": "skipped",
+                "grounding": {
+                    "total": 0, "supported": 0, "weak": 0,
+                    "unsupported": 0, "no_citation": 0, "unverified": 0,
+                    "numeric_issues": 0, "score": 0.0,
+                },
+                "abstained": bool(generation_error),
+            }
+
+        coverage_by_paper: dict[str, int] = {}
+        for item in evidence:
+            coverage_by_paper[item["filename"]] = (
+                coverage_by_paper.get(item["filename"], 0) + 1
+            )
+
+        yield _sse({
+            "type": "verification",
+            "verification": verification,
+            "abstained": verification.get("abstained", False),
+            "coverage": coverage_by_paper,
+            "model": actual_model,
+            "error": generation_error,
+        })
+        yield _sse({"type": "done"})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @app.get("/papers/status")
