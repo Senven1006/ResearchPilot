@@ -8,7 +8,7 @@
 
 ---
 
-> 交付文档：技术文档见 [`docs/ResearchPilot-technical-doc.pdf`](docs/ResearchPilot-technical-doc.pdf)（31 页），
+> 交付文档：技术文档见 [`docs/ResearchPilot-technical-doc.pdf`](docs/ResearchPilot-technical-doc.pdf)（32 页），
 > 作品介绍文档见 [`docs/ResearchPilot-project-intro.pdf`](docs/ResearchPilot-project-intro.pdf)（13 页），
 > 源文件为 [`docs/technical-doc.md`](docs/technical-doc.md)，由 [`docs/md_to_pdf.py`](docs/md_to_pdf.py) 渲染。
 > 直链下载：<https://raw.githubusercontent.com/Senven1006/ResearchPilot/main/docs/ResearchPilot-technical-doc.pdf>
@@ -17,7 +17,7 @@
 
 | 模块 | 能力 |
 |---|---|
-| PDF 文件管理 | 单篇 / 批量上传、内容哈希去重、arXiv 版本识别、正文级语义去重与保留建议；同一次批量里选到多版本会先提示；**删除论文**时一致性清理 Chroma 段落 / 结构化单元 / 解析缓存 / 图表 / 译文 / 原件（`ENABLE_PAPER_DELETE=1` 且管理员令牌校验，公网演示默认关闭） |
+| PDF 文件管理 | 单篇 / 批量上传、内容哈希去重、arXiv 版本识别、正文级语义去重与保留建议；同一次批量里选到多版本会先提示；**删除论文**时一致性清理 Chroma 段落 / 结构化单元 / 解析缓存 / 图表 / 译文 / 原件（`ENABLE_PAPER_DELETE=1` 且管理员令牌校验，公网演示默认关闭）；服务端默认开启 IP 限流、上传配额与入库并发闸门（§5.3） |
 | 结构化解析 | 标题 / 作者 / 机构 / 摘要、一至三级标题树、表格、图表（裁图）、公式（近似 LaTeX）、参考文献、附录；扫描件自动 OCR |
 | 抗幻觉问答 | 结构化锚点检索、混合检索（向量 + BM25 + 数字命中）、逐句断言核验（已核验 / 弱支持 / 未支持）、证据不足自动弃答 |
 | 跨文献推理 | 多篇对比模式，按论文配额保证双侧有据，输出「维度 × 论文」对照表并标注「仅一侧有据」 |
@@ -229,7 +229,7 @@ cd ResearchPilot\backend
 ```bash
 cd ResearchPilot/backend
 pip install -r requirements-dev.txt      # 含 pytest
-python -m pytest                         # 83 个用例，约 10.11 秒
+python -m pytest                         # 87 个用例，约 11.30 秒
 ```
 
 覆盖范围：健康检查与降级后端、结构化解析（标题树 / 参考文献切分）、入库与原件留档、内容级去重、问答证据与断言核验（含刻意答错数字被标出）、划词翻译与缓存、分章节翻译的缓存命中、CSV 图表生成、非 CSV 拒绝、库内文献回填、越界引用检测、鉴权开关（无 token / 错 token / header / `?token=` 四种情况）、`/api` 前缀改写、演示数据生成、引用图谱（建边/PageRank/共被引/综述骨架）、工具注册表与 Agent 循环（含参数校验、arXiv 缓存、步数上限）。
@@ -309,6 +309,12 @@ $env:CHROMA_PATH="D:\ResearchPilot\data\deploy-test\chroma"
 | `API_TOKEN` | 否 | 空 | 留空 = 不校验（本地开发默认）；填了就要求所有接口带 `X-API-Token` 头或 `?token=` 参数 |
 | `ENABLE_PAPER_DELETE` | 否 | `0` | 是否开放 `DELETE /papers/{filename}`；公网演示默认关闭，本地/管理实例设为 `1` |
 | `ADMIN_TOKEN` | 否 | 空 | 删除论文所需的管理员令牌；只在请求头 `X-Admin-Token` 中校验，前端不保存 |
+| `RATE_LIMIT_ENABLED` | 否 | `1` | IP 级限流总开关；设 `0` 关闭（仅建议本地调试） |
+| `RATE_LIMIT_PER_MINUTE` | 否 | `90` | 每个 IP 每分钟请求上限 |
+| `UPLOAD_LIMIT_PER_10_MIN` | 否 | `5` | 每个 IP 每 10 分钟上传/解析请求上限 |
+| `UPLOAD_DAILY_MB` | 否 | `200` | 每个 IP 每日上传字节配额（MB） |
+| `MAX_CONCURRENT_INGESTS` | 否 | `1` | 同时执行的 PDF 入库任务数（全局闸门） |
+| `INGEST_WAIT_SECONDS` | 否 | `15` | 等待入库闸门的最长秒数，超时返回 429 |
 | `ALLOW_ORIGINS` | 否 | `http://127.0.0.1:5173,http://localhost:5173` | CORS 白名单，逗号分隔；填 `*` 放开所有来源 |
 | `MAX_PAGES` | 否 | `600` | 单文档页数上限；公网小内存实例（如 512 MB）建议收到 80–120 |
 | `FRONTEND_DIST` | 否 | `../frontend/dist` | 单容器部署时前端构建产物目录，存在则后端直接托管页面 |
@@ -335,6 +341,16 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 入库时除了切分单元和向量，还会把原始 PDF 存一份到 `data/papers/<sha256>.pdf`（该目录已在 `.gitignore` 里）。`GET /papers/status` 的 `files[]` 会给出 `downloadable` 与 `file_url`：侧栏论文列表据此在每篇右侧显示下载图标（`downloadable=false` 时不显示），链接走 `?token=` 携带令牌，所以设置 `API_TOKEN` 后依然能直接点开下载。留档失败不影响入库（返回 `archived: false`），只是哈希校验这一环弱一些。
 
 完整模板见 [`backend/.env.example`](backend/.env.example)。`backend/.env` 已被 `.gitignore` 忽略，**请勿提交真实密钥**。
+
+### 5.3 公网资源保护（限流 / 上传配额 / 入库并发）
+
+公网演示不要求评审登录，但服务端默认开启三层保护（见 `backend/.env.example` 与 `render.yaml`）：
+
+- **IP 级频率限制**：每个 IP 每分钟最多 `RATE_LIMIT_PER_MINUTE`（默认 90）次请求，超出返回 429 与 `Retry-After`；
+- **上传频率与每日配额**：`/papers/index`、`/papers/batch-index`、`/papers/parse`、`/papers/structure`、`/papers/drilldown/import` 每 IP 每 10 分钟最多 `UPLOAD_LIMIT_PER_10_MIN`（默认 5）次，并按 Content-Length 累计每日 `UPLOAD_DAILY_MB`（默认 200 MB）；
+- **入库并发闸门**：全局同时只跑 `MAX_CONCURRENT_INGESTS`（默认 1）个 PDF 入库任务，等待超过 `INGEST_WAIT_SECONDS`（默认 15 秒）返回 429。这样即使 30 MB / 600 页的限制还在，也能避免大量请求同时把内存打爆。
+
+单文件 30 MB、批量最多 20 份、页数上限（线上 600 / Render 80）继续生效；`/health` 会返回当前 `rate_limits` 配置便于核对。
 
 ---
 

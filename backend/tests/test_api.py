@@ -591,3 +591,55 @@ def test_same_sha_different_filenames_share_artifacts(client):
     assert not parsed_path.exists()
     assert not paper_path.exists()
     assert client.get(f"/papers/file/{sha}").status_code == 404
+
+
+def test_rate_limit_rejects_burst(client, monkeypatch):
+    monkeypatch.setattr(main, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(main, "RATE_LIMIT_PER_MINUTE", 2)
+    main._RATE_BUCKETS.clear()
+    main._UPLOAD_BUCKETS.clear()
+    main._UPLOAD_DAILY_BYTES.clear()
+
+    statuses = [client.get("/tools").status_code for _ in range(3)]
+    assert statuses == [200, 200, 429]
+    last = client.get("/tools")
+    assert last.status_code == 429
+    assert last.headers.get("retry-after")
+
+
+def test_upload_rate_limit_blocks_second_upload(client, monkeypatch):
+    monkeypatch.setattr(main, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(main, "RATE_LIMIT_PER_MINUTE", 100)
+    monkeypatch.setattr(main, "UPLOAD_LIMIT_PER_10_MIN", 1)
+    monkeypatch.setattr(main, "UPLOAD_DAILY_MB", 100)
+    main._RATE_BUCKETS.clear()
+    main._UPLOAD_BUCKETS.clear()
+    main._UPLOAD_DAILY_BYTES.clear()
+
+    content = _make_unique_pdf("Rate Limit Upload Test")
+    first = client.post(
+        "/papers/index",
+        files={"file": ("rate-one.pdf", content, "application/pdf")},
+    )
+    assert first.status_code == 200, first.text
+    second = client.post(
+        "/papers/index",
+        files={"file": ("rate-two.pdf", content, "application/pdf")},
+    )
+    assert second.status_code == 429
+    assert "上传过于频繁" in second.json()["detail"]
+
+    cleanup = client.delete(
+        "/papers/rate-one.pdf",
+        headers={"X-Admin-Token": "test-admin-token"},
+    )
+    assert cleanup.status_code == 200
+
+
+def test_upload_daily_quota_helper():
+    main._UPLOAD_DAILY_BYTES.clear()
+    now = 1_700_000_000.0
+    assert main._upload_quota_hit("203.0.113.9", 1024, now) is False
+    assert main._upload_quota_hit(
+        "203.0.113.9", main.UPLOAD_DAILY_MB * 1024 * 1024, now
+    ) is True

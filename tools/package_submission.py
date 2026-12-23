@@ -258,6 +258,7 @@ docker run -d -p 8000:8000 -e DEEPSEEK_API_KEY=sk-xxx -e DEMO_SEED=1 \\
 - 源码**不含任何密钥**：`.env` 未打包，请按 `backend/.env.example` 自行配置。
 - 没有本地 Ollama 时自动降级为内置哈希嵌入（384 维），功能完整、检索精度略降，界面会标注当前后端。
 - 论文删除默认关闭（`ENABLE_PAPER_DELETE=0`），公网演示不会暴露删除接口；本地要删除时自行设 `ENABLE_PAPER_DELETE=1` 与 `ADMIN_TOKEN`，前端每次删除会提示输入管理员令牌。
+- 公网演示默认开启资源保护：IP 级限流、上传频率/每日配额、全局入库并发闸门（`RATE_LIMIT_*`、`UPLOAD_*`、`MAX_CONCURRENT_INGESTS`，见 `backend/.env.example`）。
 - 单文档页数上限默认 600 页；线上实例已按 600 页配置，并预置 541 页教材、v7 Transformer 与一批 arXiv feed。
 - 离线测试：`cd 02-源码/backend && python -m pytest` → {stats['tests']} 个用例，约 {stats['duration']} 秒，不联网、不依赖模型。
 - 代码实测统计：{stats['routes']} 个 HTTP 接口、{stats['tools']} 个 Agent 工具、{stats['modules']} 个后端模块（本文件由 `tools/package_submission.py` 自动统计并同步）。

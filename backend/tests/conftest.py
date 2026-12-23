@@ -23,6 +23,7 @@ os.environ["DEEPSEEK_API_KEY"] = ""  # 不触发在线调用
 os.environ["API_TOKEN"] = ""
 os.environ["ENABLE_PAPER_DELETE"] = "1"
 os.environ["ADMIN_TOKEN"] = "test-admin-token"
+os.environ["RATE_LIMIT_ENABLED"] = "0"
 
 sys.path.insert(0, str(BACKEND_DIR))
 

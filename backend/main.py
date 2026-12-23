@@ -6,6 +6,8 @@ import json
 import os
 import re
 import secrets
+import threading
+import time
 import shutil
 from pathlib import Path
 
@@ -116,6 +118,74 @@ ALLOW_ORIGINS = [
 ]
 PUBLIC_PATHS = {"/", "/health", "/docs", "/redoc", "/openapi.json"}
 
+# 公网资源保护：默认开启 IP 级限流、上传频率/每日配额与入库并发闸门。
+# 本地单人开发一般不受影响；需要关闭可设 RATE_LIMIT_ENABLED=0。
+RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "1").strip().lower() not in {
+    "0", "false", "no", "off",
+}
+try:
+    RATE_LIMIT_PER_MINUTE = max(1, int(os.getenv("RATE_LIMIT_PER_MINUTE", "90")))
+except ValueError:
+    RATE_LIMIT_PER_MINUTE = 90
+try:
+    UPLOAD_LIMIT_PER_10_MIN = max(1, int(os.getenv("UPLOAD_LIMIT_PER_10_MIN", "5")))
+except ValueError:
+    UPLOAD_LIMIT_PER_10_MIN = 5
+try:
+    UPLOAD_DAILY_MB = max(1, int(os.getenv("UPLOAD_DAILY_MB", "200")))
+except ValueError:
+    UPLOAD_DAILY_MB = 200
+try:
+    MAX_CONCURRENT_INGESTS = max(1, int(os.getenv("MAX_CONCURRENT_INGESTS", "1")))
+except ValueError:
+    MAX_CONCURRENT_INGESTS = 1
+try:
+    INGEST_WAIT_SECONDS = max(1.0, float(os.getenv("INGEST_WAIT_SECONDS", "15")))
+except ValueError:
+    INGEST_WAIT_SECONDS = 15.0
+
+RATE_LIMIT_EXEMPT = {"/", "/health", "/docs", "/redoc", "/openapi.json"}
+RATE_LIMIT_UPLOAD_PATHS = {
+    "/papers/index", "/papers/batch-index", "/papers/parse",
+    "/papers/drilldown/import",
+}
+_RATE_BUCKETS: dict[str, list[float]] = {}
+_UPLOAD_BUCKETS: dict[str, list[float]] = {}
+_UPLOAD_DAILY_BYTES: dict[tuple[str, str], int] = {}
+_INGEST_LOCK = threading.Lock()
+
+
+def _rate_window_hit(store: dict[str, list[float]], key: str,
+                     limit: int, window: float, now: float) -> int:
+    """滑动窗口计数；命中返回建议重试秒数，未命中返回 0 并记一次。"""
+    bucket = store.setdefault(key, [])
+    cutoff = now - window
+    while bucket and bucket[0] <= cutoff:
+        bucket.pop(0)
+    if len(bucket) >= limit:
+        return max(1, int(window - (now - bucket[0])))
+    bucket.append(now)
+    return 0
+
+
+def _upload_quota_hit(ip: str, nbytes: int, now: float) -> bool:
+    """每日每 IP 上传字节配额；超过返回 True（拒绝）。"""
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    key = (day, ip)
+    used = _UPLOAD_DAILY_BYTES.get(key, 0)
+    if used + max(0, nbytes) > UPLOAD_DAILY_MB * 1024 * 1024:
+        return True
+    _UPLOAD_DAILY_BYTES[key] = used + max(0, nbytes)
+    return False
+
+
+def _rate_limited(detail: str, retry_after: int) -> JSONResponse:
+    return JSONResponse(
+        {"detail": detail},
+        status_code=429,
+        headers={"Retry-After": str(max(1, retry_after))},
+    )
+
 # 公网部署：前端构建产物由本进程直接托管（Docker 镜像里放在 /app/frontend/dist）。
 # 前端所有请求都带 /api 前缀，由下面的 StripApiPrefix 中间件剥掉，行为与 vite 代理一致。
 FRONTEND_DIST = Path(os.getenv(
@@ -194,6 +264,40 @@ async def enforce_api_token(request, call_next):
             return JSONResponse(
                 {"detail": "缺少或无效的 API Token（请求头 X-API-Token）。"},
                 status_code=401,
+            )
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def enforce_rate_limits(request, call_next):
+    """IP 级频率限制、上传频率/每日配额（Route 之后、令牌校验之外的通用保护）。"""
+    if not RATE_LIMIT_ENABLED or request.method == "OPTIONS":
+        return await call_next(request)
+
+    path = request.url.path
+    if path in RATE_LIMIT_EXEMPT or path.startswith("/assets/"):
+        return await call_next(request)
+
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    ip = forwarded or (request.client.host if request.client else "unknown")
+    now = time.time()
+
+    retry = _rate_window_hit(_RATE_BUCKETS, ip, RATE_LIMIT_PER_MINUTE, 60.0, now)
+    if retry:
+        return _rate_limited("请求过于频繁，请稍后再试。", retry)
+
+    is_upload = path in RATE_LIMIT_UPLOAD_PATHS or path.startswith("/papers/structure/")
+    if is_upload:
+        retry = _rate_window_hit(_UPLOAD_BUCKETS, ip, UPLOAD_LIMIT_PER_10_MIN, 600.0, now)
+        if retry:
+            return _rate_limited("上传过于频繁，请 10 分钟后再试。", retry)
+        try:
+            content_length = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            content_length = 0
+        if content_length and _upload_quota_hit(ip, content_length, now):
+            return _rate_limited(
+                f"该 IP 今日上传额度（{UPLOAD_DAILY_MB} MB）已用完，请明天再试。", 3600,
             )
     return await call_next(request)
 
@@ -510,6 +614,13 @@ async def health():
         "local_chat_model": LOCAL_MODEL,
         "fallback_mode": status["backend"] != "ollama",
         "paper_delete_enabled": ENABLE_PAPER_DELETE,
+        "rate_limits": {
+            "enabled": RATE_LIMIT_ENABLED,
+            "per_minute": RATE_LIMIT_PER_MINUTE,
+            "upload_per_10_min": UPLOAD_LIMIT_PER_10_MIN,
+            "upload_daily_mb": UPLOAD_DAILY_MB,
+            "max_concurrent_ingests": MAX_CONCURRENT_INGESTS,
+        },
     }
 
 
@@ -983,7 +1094,7 @@ def archive_paper(content: bytes, file_sha256: str) -> bool:
         return False
 
 
-async def index_one_pdf(
+async def _index_one_pdf_impl(
     content: bytes, filename: str, with_units: bool = True
 ) -> dict:
     """解析并索引单个 PDF，返回该文件的入库结果。
@@ -1064,6 +1175,22 @@ async def index_one_pdf(
         "archived": archived,
         "structure": structure_summary,
     }
+
+
+async def index_one_pdf(
+    content: bytes, filename: str, with_units: bool = True
+) -> dict:
+    """入库入口：全局并发闸门，避免多个大文档同时解析/嵌入把内存打爆。"""
+    acquired = await asyncio.to_thread(_INGEST_LOCK.acquire, True, INGEST_WAIT_SECONDS)
+    if not acquired:
+        raise HTTPException(
+            status_code=429,
+            detail="服务器正在处理其他上传任务，请稍后再试。",
+        )
+    try:
+        return await _index_one_pdf_impl(content, filename, with_units=with_units)
+    finally:
+        _INGEST_LOCK.release()
 
 
 @app.get("/papers/file/{file_sha256}")

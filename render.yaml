@@ -37,3 +37,14 @@ services:
       # 公网演示默认关闭破坏性的删除接口；需要删除时设 1，并配置独立的 ADMIN_TOKEN
       - key: ENABLE_PAPER_DELETE
         value: "0"
+      # 公网实例的滥用防护：IP 限流、上传频率/每日配额与入库并发闸门
+      - key: RATE_LIMIT_ENABLED
+        value: "1"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "60"
+      - key: UPLOAD_LIMIT_PER_10_MIN
+        value: "3"
+      - key: UPLOAD_DAILY_MB
+        value: "120"
+      - key: MAX_CONCURRENT_INGESTS
+        value: "1"

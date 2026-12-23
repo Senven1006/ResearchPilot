@@ -847,6 +847,8 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
 
         plan_step = _claim_plan_step(plan, action.get("plan_step"))
         plan_task = plan[plan_step - 1].get("task", "")
+        # 工具执行前先推送 in_progress，前端才能看到"正在执行哪一步"
+        await emit("plan", plan=[dict(item) for item in plan])
 
         if _repeated_call(steps, tool_name, arguments):
             # 原地打转：先提醒一次，仍重复就直接收尾，别浪费步数
