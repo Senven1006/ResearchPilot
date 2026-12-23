@@ -33,7 +33,10 @@ BOOK_FILENAME = "UnderstandingDeepLearning_13_10_23_C.pdf"
 
 def library_files(client: httpx.Client, base: str) -> list[str]:
     payload = client.get(base + "/api/papers/status").json()
-    return [str(item.get("name") or item) for item in payload.get("files") or []]
+    return [
+        str(item.get("filename") or item.get("name") or item)
+        for item in payload.get("files") or []
+    ]
 
 
 def upload_pdf(client: httpx.Client, base: str, path: Path) -> dict:
