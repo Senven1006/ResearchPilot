@@ -42,11 +42,20 @@ function formatSemanticWarning(file, data) {
 }
 
 const VERDICT_STYLES = {
-  supported: { label: '有原文支持', background: '#e8f8ef', color: '#177a45' },
-  weak: { label: '只有部分支持', background: '#fff5e5', color: '#9a6100' },
-  unsupported: { label: '原文里找不到', background: '#fff0f0', color: '#a12b2b' },
-  no_citation: { label: '没标页码', background: '#f3f4f6', color: '#4b5563' },
-  unverified: { label: '还没核对', background: '#eef4ff', color: '#1d4ed8' },
+  supported: { label: '已核验', background: '#e8f8ef', color: '#177a45' },
+  weak: { label: '弱支持', background: '#fff5e5', color: '#9a6100' },
+  unsupported: { label: '未支持', background: '#fff0f0', color: '#a12b2b' },
+  no_citation: { label: '未支持', background: '#fff0f0', color: '#a12b2b' },
+  unverified: { label: '待核验', background: '#eef4ff', color: '#1d4ed8' },
+}
+
+function cleanClaimText(text) {
+  return (text || '')
+    .replace(/\*\*/g, '')
+    .replace(/__/g, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/^\s*\d+\.\s+/gm, '')
+    .trim()
 }
 
 function VerificationBlock({ verification, abstained, coverage, generationError }) {
@@ -117,6 +126,33 @@ function VerificationBlock({ verification, abstained, coverage, generationError 
         </div>
       )}
 
+      {!numericOnly && grounding.total > 0 && (
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', margin: '8px 0 10px' }}>
+          {[
+            ['supported', '已核验', grounding.supported || 0],
+            ['weak', '弱支持', grounding.weak || 0],
+            ['unsupported', '未支持', (grounding.unsupported || 0) + (grounding.no_citation || 0)],
+          ].map(([key, label, value]) => {
+            const style = VERDICT_STYLES[key]
+            return (
+              <span
+                key={key}
+                style={{
+                  background: style.background,
+                  color: style.color,
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {label} {value}
+              </span>
+            )
+          })}
+        </div>
+      )}
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
         {claims.map((claim, index) => {
           const style = VERDICT_STYLES[claim.verdict] || VERDICT_STYLES.no_citation
@@ -133,7 +169,7 @@ function VerificationBlock({ verification, abstained, coverage, generationError 
                 {typeof claim.confidence === 'number' ? ` ${Math.round(claim.confidence * 100)}%` : ''}
               </span>
               <span style={{ color: '#3f3a63', whiteSpace: 'pre-wrap' }}>
-                {claim.text}
+                {cleanClaimText(claim.text)}
               </span>
               {claim.evidence?.length > 0 && (
                 <span style={{ color: '#8b87a8', marginLeft: '6px' }}>
@@ -155,6 +191,253 @@ function VerificationBlock({ verification, abstained, coverage, generationError 
   )
 }
 
+const tableCellStyle = {
+  border: '1px solid #e8e4f7',
+  padding: '6px 8px',
+  verticalAlign: 'top',
+  textAlign: 'left',
+  wordBreak: 'break-word',
+}
+
+function CitationText({ text, messageIndex }) {
+  return String(text || '').split(/(\[证据\s*\d+\])/g).map((part, index) => {
+    const match = part.match(/^\[证据\s*(\d+)\]$/)
+    if (!match) return <span key={index}>{part}</span>
+    const sourceId = Number(match[1])
+    return (
+      <button
+        key={index}
+        type="button"
+        className="citation-link"
+        onClick={() => {
+          const target = document.getElementById(`source-${messageIndex}-${sourceId}`)
+          if (target) {
+            target.open = true
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          }
+        }}
+      >
+        {part}
+      </button>
+    )
+  })
+}
+
+function isMarkdownTableSeparator(line) {
+  const trimmed = (line || '').trim()
+  if (!trimmed.includes('-') || !trimmed.includes('|')) return false
+  return /^\s*\|?[\s|:-]+\|?\s*$/.test(trimmed)
+}
+
+function parseMarkdownRow(line) {
+  let trimmed = (line || '').trim()
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
+  return trimmed.split('|').map(cell => cell.trim())
+}
+
+function MessageContent({ content, messageIndex }) {
+  const lines = String(content || '').split('\n')
+  const blocks = []
+  let i = 0
+  let textBuffer = []
+
+  const flushText = () => {
+    if (!textBuffer.length) return
+    const text = textBuffer.join('\n')
+    textBuffer = []
+    if (text.trim()) blocks.push({ kind: 'text', text })
+  }
+
+  while (i < lines.length) {
+    const line = lines[i]
+    if (line.trim().startsWith('|') && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1])) {
+      flushText()
+      const header = parseMarkdownRow(line)
+      const rows = []
+      let j = i + 2
+      while (j < lines.length && lines[j].trim().startsWith('|')) {
+        rows.push(parseMarkdownRow(lines[j]))
+        j++
+      }
+      blocks.push({ kind: 'table', header, rows })
+      i = j
+      continue
+    }
+    textBuffer.push(line)
+    i++
+  }
+  flushText()
+
+  return (
+    <>
+      {blocks.map((block, blockIndex) => {
+        if (block.kind === 'table') {
+          return (
+            <div
+              key={`table-${blockIndex}`}
+              style={{
+                overflowX: 'auto',
+                margin: '10px 0',
+                border: '1px solid #e8e4f7',
+                borderRadius: '10px',
+              }}
+            >
+              <table
+                style={{
+                  borderCollapse: 'collapse',
+                  width: '100%',
+                  fontSize: '12px',
+                  lineHeight: 1.6,
+                  background: '#fff',
+                  color: '#2c274d',
+                }}
+              >
+                <thead>
+                  <tr>
+                    {block.header.map((cell, cellIndex) => (
+                      <th
+                        key={cellIndex}
+                        style={{
+                          ...tableCellStyle,
+                          background: '#f6f3ff',
+                          color: '#4c3fd6',
+                          fontWeight: 600,
+                          textAlign: 'left',
+                        }}
+                      >
+                        <CitationText text={cell || ' '} messageIndex={messageIndex} />
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, rowIndex) => (
+                    <tr key={rowIndex}>
+                      {block.header.map((_, cellIndex) => (
+                        <td key={cellIndex} style={tableCellStyle}>
+                          <CitationText text={row[cellIndex] || ''} messageIndex={messageIndex} />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+        return (
+          <div key={`text-${blockIndex}`} style={{ whiteSpace: 'pre-wrap' }}>
+            <CitationText text={block.text} messageIndex={messageIndex} />
+          </div>
+        )
+      })}
+    </>
+  )
+}
+
+function UploadConfirmDialog({ message, onCancel, onConfirm }) {
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        background: 'rgba(24, 20, 60, 0.45)',
+        zIndex: 100000,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '24px',
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="上传前检查"
+        style={{
+          width: 'min(840px, 94vw)',
+          maxHeight: '86vh',
+          background: '#fff',
+          borderRadius: '16px',
+          boxShadow: '0 24px 60px rgba(20, 16, 60, 0.25)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            padding: '18px 22px',
+            borderBottom: '1px solid #eceaf8',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ fontSize: '12px', fontWeight: 600, color: '#7c6cff' }}>上传前检查</div>
+          <div style={{ fontSize: '18px', fontWeight: 700, color: '#241f4d', marginTop: '2px' }}>
+            发现重复或版本冲突
+          </div>
+        </div>
+        <div
+          style={{
+            padding: '16px 22px',
+            overflowY: 'auto',
+            flex: 1,
+            minHeight: 0,
+            fontSize: '13px',
+            lineHeight: 1.75,
+            color: '#2c274d',
+            whiteSpace: 'pre-wrap',
+          }}
+        >
+          {message}
+        </div>
+        <div
+          style={{
+            padding: '12px 22px',
+            borderTop: '1px solid #eceaf8',
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: '10px',
+            flexShrink: 0,
+            background: '#faf9ff',
+          }}
+        >
+          <button
+            type="button"
+            onClick={onCancel}
+            style={{
+              border: '1px solid #ddd8f8',
+              background: '#fff',
+              color: '#5c5878',
+              borderRadius: '10px',
+              padding: '8px 18px',
+              fontSize: '13px',
+              cursor: 'pointer',
+            }}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            style={{
+              border: 'none',
+              background: '#5b4bd6',
+              color: '#fff',
+              borderRadius: '10px',
+              padding: '8px 18px',
+              fontSize: '13px',
+              cursor: 'pointer',
+            }}
+          >
+            继续上传
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const [health, setHealth] = useState(null)
   const [papers, setPapers] = useState([])
@@ -170,6 +453,8 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [notice, setNotice] = useState('')
+  const [confirmDialog, setConfirmDialog] = useState(null)
+  const confirmResolverRef = useRef(null)
   const [structure, setStructure] = useState(null)
   const [structureOpen, setStructureOpen] = useState(false)
   const [structureLoading, setStructureLoading] = useState(false)
@@ -250,6 +535,20 @@ useEffect(() => {
   return () => clearInterval(timer)
 }, [])
 
+
+  function askConfirm(message) {
+    return new Promise(resolve => {
+      confirmResolverRef.current = resolve
+      setConfirmDialog({ message })
+    })
+  }
+
+  function resolveConfirm(accepted) {
+    setConfirmDialog(null)
+    const resolve = confirmResolverRef.current
+    confirmResolverRef.current = null
+    if (resolve) resolve(accepted)
+  }
 
   async function precheckPaperConflict(file, options = {}) {
     // 上传前检查：字节完全相同 + 同编号的其他版本，返回冲突说明文本
@@ -368,7 +667,7 @@ useEffect(() => {
           sections.push(batchWarnings.join(''))
         }
 
-        const confirmed = window.confirm(
+        const confirmed = await askConfirm(
           `${sections.join('\n')}\n` +
           `继续上传会重新索引这些文件。\n` +
           `选择“取消”不会修改已有论文。`
@@ -739,44 +1038,8 @@ useEffect(() => {
                         {message.role === 'assistant' ? 'ResearchPilot' : '你'}
                       </div>
                       <div className="message-content">
-  {message.content.split(/(\[证据\s*\d+\])/g).map((part, index) => {
-    const match = part.match(/^\[证据\s*(\d+)\]$/)
-
-    if (!match) {
-      return <span key={index}>{part}</span>
-    }
-
-    const sourceId = Number(match[1])
-
-    return (
-      <button
-        key={index}
-        type="button"
-        className="citation-link"
-        
-onClick={() => {
-  const citationId = `source-${index}-${sourceId}`
-  const target = document.getElementById(citationId)
-
-  console.log("当前消息 index：", index)
-  console.log("目标来源 ID：", citationId)
-  console.log("找到来源卡片：", !!target)
-
-  if (target) {
-    target.open = true
-    target.scrollIntoView({
-      behavior: "smooth",
-      block: "center",
-    })
-  }
-}}
-
-      >
-        {part}
-      </button>
-    )
-  })}
-</div>
+                        <MessageContent content={message.content} messageIndex={index} />
+                      </div>
                       
 {message.sources?.length > 0 && (
   <div className="sources">
@@ -1146,6 +1409,14 @@ onClick={() => {
   </div>
 )}
 
+
+          {confirmDialog && (
+            <UploadConfirmDialog
+              message={confirmDialog.message}
+              onCancel={() => resolveConfirm(false)}
+              onConfirm={() => resolveConfirm(true)}
+            />
+          )}
 
           <StructurePanel
             open={structureOpen}
