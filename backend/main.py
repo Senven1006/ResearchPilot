@@ -286,7 +286,9 @@ async def enforce_rate_limits(request, call_next):
     if retry:
         return _rate_limited("请求过于频繁，请稍后再试。", retry)
 
-    is_upload = path in RATE_LIMIT_UPLOAD_PATHS or path.startswith("/papers/structure/")
+    is_upload = path in RATE_LIMIT_UPLOAD_PATHS or (
+        request.method == "POST" and path.startswith("/papers/structure")
+    )
     if is_upload:
         retry = _rate_window_hit(_UPLOAD_BUCKETS, ip, UPLOAD_LIMIT_PER_10_MIN, 600.0, now)
         if retry:
