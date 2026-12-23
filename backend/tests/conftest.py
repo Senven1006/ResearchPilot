@@ -21,6 +21,8 @@ os.environ["CHROMA_PATH"] = str(_TMP / "chroma")
 os.environ["OLLAMA_BASE_URL"] = "http://127.0.0.1:59999"  # 关闭的端口 → 哈希降级
 os.environ["DEEPSEEK_API_KEY"] = ""  # 不触发在线调用
 os.environ["API_TOKEN"] = ""
+os.environ["ENABLE_PAPER_DELETE"] = "1"
+os.environ["ADMIN_TOKEN"] = "test-admin-token"
 
 sys.path.insert(0, str(BACKEND_DIR))
 

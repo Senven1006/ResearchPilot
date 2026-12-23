@@ -475,7 +475,8 @@ def test_delete_paper_cleans_index_cache_and_original(client):
     assert parsed_path.exists()
     assert paper_path.exists()
 
-    deleted = client.delete("/papers/only-for-delete.pdf")
+    deleted = client.delete("/papers/only-for-delete.pdf",
+                           headers={"X-Admin-Token": "test-admin-token"})
     assert deleted.status_code == 200, deleted.text
     body = deleted.json()
     assert body["deleted"] == "only-for-delete.pdf"
@@ -491,4 +492,102 @@ def test_delete_paper_cleans_index_cache_and_original(client):
     status = client.get("/papers/status").json()
     assert "only-for-delete.pdf" not in [item["filename"] for item in status.get("files", [])]
     assert client.get(f"/papers/file/{sha}").status_code == 404
-    assert client.delete("/papers/only-for-delete.pdf").status_code == 404
+    assert client.delete("/papers/only-for-delete.pdf",
+                        headers={"X-Admin-Token": "test-admin-token"}).status_code == 404
+
+
+def _make_unique_pdf(text: str) -> bytes:
+    import fitz
+
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 90), text, fontsize=18)
+    page.insert_text((72, 130), f"{text} — used to verify shared-SHA deletion.", fontsize=11)
+    content = document.tobytes()
+    document.close()
+    return content
+
+
+def test_delete_requires_admin_token_and_toggle(client, monkeypatch):
+    assert client.delete("/papers/whatever.pdf").status_code == 403
+    assert client.delete(
+        "/papers/whatever.pdf", headers={"X-Admin-Token": "wrong"}
+    ).status_code == 403
+
+    monkeypatch.setattr(main, "ENABLE_PAPER_DELETE", False)
+    blocked = client.delete(
+        "/papers/whatever.pdf", headers={"X-Admin-Token": "test-admin-token"}
+    )
+    assert blocked.status_code == 403
+    assert "ENABLE_PAPER_DELETE" in blocked.json()["detail"]
+
+
+def test_cors_preflight_allows_delete(client):
+    response = client.options(
+        "/papers/x.pdf",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "X-Admin-Token",
+        },
+    )
+    assert response.status_code in (200, 204)
+    assert "DELETE" in response.headers.get("access-control-allow-methods", "")
+
+
+def test_same_sha_different_filenames_share_artifacts(client):
+    content = _make_unique_pdf("Shared SHA Test Paper")
+    headers = {"X-Admin-Token": "test-admin-token"}
+
+    first = client.post(
+        "/papers/index",
+        files={"file": ("dup-a.pdf", content, "application/pdf")},
+    )
+    assert first.status_code == 200, first.text
+    sha = first.json()["file_sha256"]
+    assert first.json()["units_indexed"] >= 1
+
+    second = client.post(
+        "/papers/index",
+        files={"file": ("dup-b.pdf", content, "application/pdf")},
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["file_sha256"] == sha
+    assert second.json()["units_indexed"] >= 1
+
+    parsed_path = main.PARSED_DIR / f"{sha}.json"
+    paper_path = main.PAPERS_DIR / f"{sha}.pdf"
+    assert parsed_path.exists()
+    assert paper_path.exists()
+
+    # 两个文件名各自有一套结构化单元（unit_id 含文件标签，不会互相覆盖）
+    units_a = set(main.unit_store().get(
+        where={"filename": "dup-a.pdf"}, include=["metadatas"]).get("ids") or [])
+    units_b = set(main.unit_store().get(
+        where={"filename": "dup-b.pdf"}, include=["metadatas"]).get("ids") or [])
+    assert units_a and units_b and not (units_a & units_b)
+
+    deleted_a = client.delete("/papers/dup-a.pdf", headers=headers)
+    assert deleted_a.status_code == 200, deleted_a.text
+    body_a = deleted_a.json()
+    assert body_a["chunks_removed"] >= 1
+    assert body_a["units_removed"] == len(units_a)
+    assert sha in body_a["shared_artifacts_kept"]
+    # 还有 dup-b 引用同一 SHA：共享原件与解析缓存必须保留
+    assert parsed_path.exists()
+    assert paper_path.exists()
+    assert client.get(f"/papers/file/{sha}").status_code == 200
+
+    status_names = [item["filename"] for item in
+                    client.get("/papers/status").json().get("files", [])]
+    assert "dup-a.pdf" not in status_names
+    assert "dup-b.pdf" in status_names
+
+    parsed = json.loads(parsed_path.read_text(encoding="utf-8"))
+    assert parsed["filename"] == "dup-b.pdf"
+
+    deleted_b = client.delete("/papers/dup-b.pdf", headers=headers)
+    assert deleted_b.status_code == 200, deleted_b.text
+    assert not parsed_path.exists()
+    assert not paper_path.exists()
+    assert client.get(f"/papers/file/{sha}").status_code == 404

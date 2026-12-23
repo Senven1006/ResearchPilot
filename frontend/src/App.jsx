@@ -549,13 +549,22 @@ useEffect(() => {
   async function deletePaper(paper) {
     const accepted = await askConfirm(
       `确定从论文库删除《${paper.name}》吗？\n\n` +
-      '会同时清理：段落检索索引、结构化锚点单元、解析缓存、图表、译文缓存与原始 PDF。此操作不可恢复。'
+      '会同时清理：段落检索索引、结构化锚点单元、解析缓存、图表、译文缓存与原始 PDF。' +
+      '此操作不可恢复；公共演示实例默认关闭删除。'
     )
     if (!accepted) return
+
+    // 管理员令牌不写进前端代码：每次删除时由管理员输入，只随本次请求头发送
+    const adminToken = window.prompt('请输入管理员令牌（仅本次请求使用，不会保存在页面）')
+    if (!adminToken) {
+      setNotice('已取消删除：没有提供管理员令牌。')
+      return
+    }
 
     try {
       const res = await apiFetch(`${API}/papers/${encodeURIComponent(paper.name)}`, {
         method: 'DELETE',
+        headers: { 'X-Admin-Token': adminToken },
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.detail || '删除失败')
@@ -999,7 +1008,7 @@ useEffect(() => {
         <Download size={14} />
       </a>
     )}
-    {entry && (
+    {entry && health?.paper_delete_enabled && (
       <button
         type="button"
         className="paper-download"

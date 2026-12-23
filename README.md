@@ -17,7 +17,7 @@
 
 | 模块 | 能力 |
 |---|---|
-| PDF 文件管理 | 单篇 / 批量上传、内容哈希去重、arXiv 版本识别、正文级语义去重与保留建议；同一次批量里选到多版本会先提示；**删除论文**时一致性清理 Chroma 段落 / 结构化单元 / 解析缓存 / 图表 / 译文 / 原件，前端侧栏带确认的删除按钮 |
+| PDF 文件管理 | 单篇 / 批量上传、内容哈希去重、arXiv 版本识别、正文级语义去重与保留建议；同一次批量里选到多版本会先提示；**删除论文**时一致性清理 Chroma 段落 / 结构化单元 / 解析缓存 / 图表 / 译文 / 原件（`ENABLE_PAPER_DELETE=1` 且管理员令牌校验，公网演示默认关闭） |
 | 结构化解析 | 标题 / 作者 / 机构 / 摘要、一至三级标题树、表格、图表（裁图）、公式（近似 LaTeX）、参考文献、附录；扫描件自动 OCR |
 | 抗幻觉问答 | 结构化锚点检索、混合检索（向量 + BM25 + 数字命中）、逐句断言核验（已核验 / 弱支持 / 未支持）、证据不足自动弃答 |
 | 跨文献推理 | 多篇对比模式，按论文配额保证双侧有据，输出「维度 × 论文」对照表并标注「仅一侧有据」 |
@@ -194,7 +194,7 @@ npm run dev                     # 默认 http://localhost:5173
 3. 打开「结构化解析」→ 查看标题树 / 表格 / 图表 / 公式 / 参考文献。
 4. 点「中英对照」→ 当前章节先出译文，读完点「继续翻译」译下一节。
 5. 侧栏「写作助手」→ 生成框架（参考文献来自库内论文）；「数据图表」上传 `samples/training-log.csv` → 一张表出**折线 + 柱状 + 三维雷达**三张图与确定性图注（示例见下表）。
-6. 侧栏论文列表里，每篇论文名右侧有下载与删除两个按钮（鼠标移上去才显示）：下载取回入库时留档的原始 PDF（见 §6 的 `/papers/file/{sha256}`）；删除会先弹确认框，随后一致性清理该论文的索引、结构化单元、解析缓存、图表、译文与原件。
+6. 侧栏论文列表里，每篇论文名右侧有下载与删除两个按钮（鼠标移上去才显示）：下载取回入库时留档的原始 PDF（见 §6 的 `/papers/file/{sha256}`）；删除仅在 `ENABLE_PAPER_DELETE=1` 的管理实例上显示，会先弹确认框并提示输入管理员令牌，随后一致性清理该论文的索引、结构化单元、解析缓存、图表、译文与原件；公网演示默认关闭删除。
 7. 侧栏「引用关系图」→ 看谁引用了谁：圆点越大越关键，紫色是被引最多的核心论文；可拖动缩放、年份过滤，右侧能生成综述提纲。
 8. 侧栏「自动助手」→ 输入「库里有哪几篇论文？其中哪篇被引最多？」→ 看它先拆计划、再调 `list_papers` / `citation_graph`，每一步的工具、参数、观察都可展开核对，并标出对应计划第几步。
 9. 侧栏「找新论文」→ 看每日自动追踪的 arXiv 推荐（相关性/时效/开源代码 + GitHub 核实状态），看引用质量、顺着参考文献找原文。
@@ -229,7 +229,7 @@ cd ResearchPilot\backend
 ```bash
 cd ResearchPilot/backend
 pip install -r requirements-dev.txt      # 含 pytest
-python -m pytest                         # 80 个用例，约 11.10 秒
+python -m pytest                         # 83 个用例，约 10.55 秒
 ```
 
 覆盖范围：健康检查与降级后端、结构化解析（标题树 / 参考文献切分）、入库与原件留档、内容级去重、问答证据与断言核验（含刻意答错数字被标出）、划词翻译与缓存、分章节翻译的缓存命中、CSV 图表生成、非 CSV 拒绝、库内文献回填、越界引用检测、鉴权开关（无 token / 错 token / header / `?token=` 四种情况）、`/api` 前缀改写、演示数据生成、引用图谱（建边/PageRank/共被引/综述骨架）、工具注册表与 Agent 循环（含参数校验、arXiv 缓存、步数上限）。
@@ -307,6 +307,8 @@ $env:CHROMA_PATH="D:\ResearchPilot\data\deploy-test\chroma"
 | `EMBED_MODEL` | 否 | `nomic-embed-text:latest` | 本地嵌入模型（不可用时自动改用离线哈希嵌入） |
 | `CHROMA_PATH` | 否 | `D:/ResearchPilot/data/chroma` | 向量库路径；同级自动创建 `parsed/` `figures/` `translated/` `charts/` `papers/` |
 | `API_TOKEN` | 否 | 空 | 留空 = 不校验（本地开发默认）；填了就要求所有接口带 `X-API-Token` 头或 `?token=` 参数 |
+| `ENABLE_PAPER_DELETE` | 否 | `0` | 是否开放 `DELETE /papers/{filename}`；公网演示默认关闭，本地/管理实例设为 `1` |
+| `ADMIN_TOKEN` | 否 | 空 | 删除论文所需的管理员令牌；只在请求头 `X-Admin-Token` 中校验，前端不保存 |
 | `ALLOW_ORIGINS` | 否 | `http://127.0.0.1:5173,http://localhost:5173` | CORS 白名单，逗号分隔；填 `*` 放开所有来源 |
 | `MAX_PAGES` | 否 | `600` | 单文档页数上限；公网小内存实例（如 512 MB）建议收到 80–120 |
 | `FRONTEND_DIST` | 否 | `../frontend/dist` | 单容器部署时前端构建产物目录，存在则后端直接托管页面 |
@@ -326,6 +328,7 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 - 校验用 `secrets.compare_digest` 做恒时比较，`/`、`/health`、`/docs`、`/redoc`、`/openapi.json` 始终放行，其余接口一律要 token；`OPTIONS` 预检请求放行，否则开了 token 之后跨域请求会卡在预检阶段。
 - 前端把 `VITE_API_TOKEN` 写进 `frontend/.env`（模板见 [`frontend/.env.example`](frontend/.env.example)），`src/api.js` 会自动带上请求头；图片、SVG 图这类 `<img src>` 无法加头，因此走 `?token=`。
 - 注意：token 会进浏览器 bundle 和 URL，这是"单机/内网自用"级别的防护，不是多租户方案。真要对外提供服务，还需要 HTTPS 反向代理 + 账号体系。
+- **删除接口的独立保护**：`DELETE /papers/{filename}` 默认关闭（`ENABLE_PAPER_DELETE=0`），即使 `API_TOKEN` 为空，公网演示也不会暴露删除能力；需要删除时设 `ENABLE_PAPER_DELETE=1` 并配置足够长的 `ADMIN_TOKEN`。前端仅在 `/health` 的 `paper_delete_enabled=true` 时显示删除按钮，点击时提示输入管理员令牌，只随 `X-Admin-Token` 请求头发送，不写进前端代码。CORS `allow_methods` 已包含 `DELETE`。
 
 ### 5.2 原件留档
 
@@ -342,7 +345,7 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 | 基础 | `GET /`、`GET /health`、`GET /papers/status`、`POST /chat` | 页面、健康检查、库内文件与单元统计（含原件可下载标记）、直连对话 |
 | 索引 | `POST /papers/index`、`POST /papers/batch-index` | 单篇 / 批量入库（`structure=true` 同步建结构化单元，同时留档原件） |
 | 原件 | `GET /papers/file/{sha256}` | 取回入库时留档的原始 PDF（sha256 为 64 位十六进制，缺失返回 404） |
-| 删除 | DELETE /papers/{filename} | 删除论文并一致性清理段落索引、结构化单元、解析缓存、图表、译文与原件 |
+| 删除 | `DELETE /papers/{filename}` | 删除论文并一致性清理；需 `ENABLE_PAPER_DELETE=1` + `X-Admin-Token`，公网默认关闭 |
 | 去重 | `POST /papers/duplicates/check-file`、`GET /papers/duplicates/check`、`POST /papers/duplicates/semantic-check` | 字节去重、arXiv 版本、正文语义比对 |
 | 解析 | `POST /papers/parse`、`POST /papers/structure`、`GET /papers/structure/{id}`、`GET /papers/structure/{id}/figures/{name}` | 文本抽取、结构化解析、结果缓存、图表图片 |
 | 问答 | `POST /papers/ask`、`POST /papers/ask/stream` | `mode=single\|compare`，返回证据、断言核验、覆盖率；流式版按 `evidence → token → verification → done` 推送 |

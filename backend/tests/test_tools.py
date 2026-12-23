@@ -281,7 +281,7 @@ def test_tool_library_references_wraps_writing(client, pdf_bytes):
     result = response.json()["result"]
     assert result["references"], "应取到库内参考文献"
     first = result["references"][0]
-    assert first["filename"] == "attention.pdf"
+    # 同一份 PDF 允许不同文件名共存，任一共享该内容的文件名都算命中\n    assert first["filename"] in {"attention.pdf", "sparse-attention.pdf"}
     assert result["reference_block"].startswith("[R1]")
     assert "越界" in result["rule"]
 

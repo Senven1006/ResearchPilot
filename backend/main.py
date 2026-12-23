@@ -13,7 +13,7 @@ import chromadb
 import fitz
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -100,6 +100,12 @@ COMPARE_MIN_PER_PAPER = 2
 
 # 访问控制：留空表示不校验（本地单人使用）；公网部署时务必设置
 API_TOKEN = os.getenv("API_TOKEN", "").strip()
+# 论文删除是破坏性操作：公网演示默认关闭；本地要删除时显式开启，并配置独立的
+# 管理员令牌（只在请求头 X-Admin-Token 中传，不写进前端代码）。
+ENABLE_PAPER_DELETE = os.getenv("ENABLE_PAPER_DELETE", "0").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "").strip()
 ALLOW_ORIGINS = [
     item.strip()
     for item in os.getenv(
@@ -167,7 +173,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOW_ORIGINS or ["*"],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -503,6 +509,7 @@ async def health():
         "local_chat_available": status["chat_model_ready"],
         "local_chat_model": LOCAL_MODEL,
         "fallback_mode": status["backend"] != "ollama",
+        "paper_delete_enabled": ENABLE_PAPER_DELETE,
     }
 
 
@@ -838,7 +845,7 @@ def fallback_units(
             units.append({
                 "unit_id": hashlib.sha256(
                     (
-                        file_sha256 + "|" + str(page["page"]) + "|"
+                        filename + "|" + file_sha256 + "|" + str(page["page"]) + "|"
                         + str(chunk_number) + "|" + text[:80]
                     ).encode("utf-8")
                 ).hexdigest()[:32],
@@ -2053,11 +2060,31 @@ async def papers_status():
 
 
 @app.delete("/papers/{filename}")
-async def delete_paper(filename: str):
-    """删除一篇论文，并一致性清理段落索引、结构化单元、解析缓存、图表、译文与原件。"""
+async def delete_paper(
+    filename: str,
+    x_admin_token: str = Header(default="", alias="X-Admin-Token"),
+):
+    """删除一篇论文，并一致性清理段落索引、结构化单元、解析缓存、图表、译文与原件。
+
+    删除是破坏性操作：需要 ENABLE_PAPER_DELETE=1 且通过独立的 ADMIN_TOKEN 校验。
+    相同 SHA256 的文件允许以不同文件名共存；只有最后一个引用被删除时才清理
+    共享的原始 PDF、解析缓存、图表与译文。
+    """
     filename = (filename or "").strip()
     if not filename:
         raise HTTPException(status_code=400, detail="文件名不能为空。")
+    if not ENABLE_PAPER_DELETE:
+        raise HTTPException(
+            status_code=403,
+            detail="当前部署已关闭论文删除功能（ENABLE_PAPER_DELETE=0）。",
+        )
+    if not ADMIN_TOKEN or not x_admin_token or not secrets.compare_digest(
+        x_admin_token.strip(), ADMIN_TOKEN
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="删除论文需要有效的管理员令牌（请求头 X-Admin-Token）。",
+        )
 
     chunk_records = chunk_store().get(
         where={"filename": filename}, include=["metadatas"]
@@ -2077,7 +2104,6 @@ async def delete_paper(filename: str):
             shas.add(str(metadata["file_sha256"]))
 
     parsed_paths: list[Path] = []
-    parsed_payloads: list[dict] = []
     if PARSED_DIR.exists():
         for path in PARSED_DIR.glob("*.json"):
             try:
@@ -2087,7 +2113,6 @@ async def delete_paper(filename: str):
             if payload.get("filename") != filename:
                 continue
             parsed_paths.append(path)
-            parsed_payloads.append(payload)
             if payload.get("sha256"):
                 shas.add(str(payload["sha256"]))
             if re.fullmatch(r"[a-f0-9]{64}", path.stem):
@@ -2103,7 +2128,7 @@ async def delete_paper(filename: str):
         chunk_store().delete(ids=chunk_ids)
     if unit_ids:
         unit_store().delete(ids=unit_ids)
-    # 兜底：元数据里的 id 可能有缺失，按 filename 再删一次，保证不漏
+    # 兜底：元数据里的 id 可能有缺失，按 filename 再删一次，保证不走漏
     try:
         chunk_store().delete(where={"filename": filename})
     except Exception:  # noqa: BLE001
@@ -2113,6 +2138,21 @@ async def delete_paper(filename: str):
     except Exception:  # noqa: BLE001
         pass
 
+    def _remaining_filenames(sha: str) -> list[str]:
+        names: list[str] = []
+        for store in (chunk_store, unit_store):
+            try:
+                records = store().get(
+                    where={"file_sha256": sha}, include=["metadatas"]
+                )
+            except Exception:  # noqa: BLE001
+                continue
+            for metadata in records.get("metadatas") or []:
+                name = (metadata or {}).get("filename")
+                if name and name != filename and name not in names:
+                    names.append(name)
+        return names
+
     removed_files: list[str] = []
 
     def _remove(path: Path) -> None:
@@ -2120,9 +2160,28 @@ async def delete_paper(filename: str):
             path.unlink(missing_ok=True)
             removed_files.append(str(path.relative_to(DATA_DIR)))
 
-    for path in parsed_paths:
-        _remove(path)
+    shared_kept: list[str] = []
     for sha in sorted(shas):
+        remaining = _remaining_filenames(sha)
+        if remaining:
+            # 方案 B：还有别的文件名引用同一份 SHA，共享原件/缓存/图表/译文必须保留
+            shared_kept.append(sha)
+            parsed_path = PARSED_DIR / f"{sha}.json"
+            if parsed_path.exists():
+                try:
+                    payload = json.loads(parsed_path.read_text(encoding="utf-8"))
+                    if (
+                        payload.get("filename") == filename
+                        or payload.get("filename") not in remaining
+                    ):
+                        payload["filename"] = remaining[0]
+                        parsed_path.write_text(
+                            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+                        )
+                except (OSError, json.JSONDecodeError):
+                    pass
+            continue
+
         _remove(PARSED_DIR / f"{sha}.json")
         _remove(PAPERS_DIR / f"{sha}.pdf")
         figures_dir = FIGURES_DIR / sha
@@ -2138,6 +2197,7 @@ async def delete_paper(filename: str):
         "chunks_removed": len(chunk_ids),
         "units_removed": len(unit_ids),
         "files_removed": removed_files,
+        "shared_artifacts_kept": sorted(shared_kept),
         "remaining_chunks": chunk_store().count(),
         "remaining_units": unit_store().count(),
         "sha256s": sorted(shas),
@@ -2463,7 +2523,7 @@ def _library_docs() -> list[dict]:
 
 
 def _parsed_entry(filename: str) -> dict | None:
-    """按文件名找到对应的解析缓存。"""
+    """按文件名找到对应的解析缓存；同 SHA 的不同文件名共享同一份缓存。"""
     if not PARSED_DIR.exists():
         return None
     for path in PARSED_DIR.glob("*.json"):
@@ -2473,6 +2533,23 @@ def _parsed_entry(filename: str) -> dict | None:
             continue
         if payload.get("filename") == filename:
             return payload
+    # 同一份 PDF 用不同文件名入库时，缓存按 SHA 共享，filename 只记了第一个名字
+    try:
+        records = chunk_store().get(
+            where={"filename": filename}, include=["metadatas"], limit=1
+        )
+    except Exception:  # noqa: BLE001
+        records = {}
+    for metadata in records.get("metadatas") or []:
+        sha = (metadata or {}).get("file_sha256")
+        if not sha:
+            continue
+        path = PARSED_DIR / f"{sha}.json"
+        if path.exists():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                break
     return None
 
 

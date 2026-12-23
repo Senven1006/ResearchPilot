@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 
@@ -359,8 +360,11 @@ def build_units(structure: dict) -> list[dict]:
         seen.add(key)
         deduped.append(unit)
 
+    # 单元 ID 必须区分文件名：同一份 PDF 允许用不同文件名入库（方案 B 引用共享对象），
+    # 若仍用 sha-index，后入库的会覆盖前一份的结构化单元。
+    file_tag = hashlib.sha256(filename.encode("utf-8")).hexdigest()[:8]
     for index, unit in enumerate(deduped):
-        unit["unit_id"] = f"{sha256[:16]}-{index:05d}"
+        unit["unit_id"] = f"{sha256[:16]}-{file_tag}-{index:05d}"
 
     return deduped
 

@@ -34,3 +34,6 @@ services:
       # 公网演示不设口令；若要防滥用，设置 API_TOKEN 并在提交材料里给出访问方式
       - key: API_TOKEN
         value: ""
+      # 公网演示默认关闭破坏性的删除接口；需要删除时设 1，并配置独立的 ADMIN_TOKEN
+      - key: ENABLE_PAPER_DELETE
+        value: "0"
