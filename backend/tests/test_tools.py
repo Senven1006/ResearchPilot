@@ -6,6 +6,7 @@ Agent 的"先调工具再作答"与步数上限、断言核验工具。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -168,6 +169,8 @@ def test_agent_calls_tool_then_answers(client, tmp_path, monkeypatch, offline_mo
     state = {"index": 0}
 
     async def fake_generate(prompt: str, model: str):
+        if "任务规划器" in prompt:
+            return '{"plan": [{"task": "查库里有哪些论文", "status": "pending"}]}', "stub-model"
         text = replies[min(state["index"], len(replies) - 1)]
         state["index"] += 1
         return text, "stub-model"
@@ -216,6 +219,8 @@ def test_agent_falls_back_to_answer_after_budget(client, monkeypatch, offline_mo
     ])
 
     async def scripted(prompt: str, model: str):
+        if "任务规划器" in prompt:
+            return '{"plan": [{"task": "先查库内论文", "status": "pending"}, {"task": "再看引用图谱", "status": "pending"}]}', "stub-model"
         return next(replies), "stub-model"
 
     monkeypatch.setattr(main, "generate_answer", scripted)
@@ -225,6 +230,8 @@ def test_agent_falls_back_to_answer_after_budget(client, monkeypatch, offline_mo
     assert payload["stopped_reason"] == "answered_after_budget"
     assert payload["tools_used"] == ["list_papers", "citation_graph"]
     assert payload["answer"] == "库内共 21 篇论文。"
+    assert [item["task"] for item in payload["plan"]] == ["先查库内论文", "再看引用图谱"]
+    assert all(item["status"] == "done" for item in payload["plan"])
 
 
 def test_agent_accepts_plain_text_final_answer(client, monkeypatch, offline_models):
@@ -279,3 +286,62 @@ def test_tool_library_references_wraps_writing(client, pdf_bytes):
 
     too_short = client.post("/tools/library_references", json={"arguments": {"idea": "ab"}})
     assert too_short.status_code == 400
+
+def test_agent_stream_emits_plan_step_final(client, tmp_path, monkeypatch, offline_models):
+    monkeypatch.setattr(main, "PARSED_DIR", tmp_path / "empty-parsed")
+
+    replies = [
+        '{"tool": "list_papers", "arguments": {}}',
+        '{"answer": "库内目前没有已解析论文。"}',
+    ]
+    state = {"index": 0}
+
+    async def fake_generate(prompt: str, model: str):
+        if "任务规划器" in prompt:
+            return '{"plan": [{"task": "查库里有哪些论文", "status": "pending"}]}', "stub-model"
+        text = replies[min(state["index"], len(replies) - 1)]
+        state["index"] += 1
+        return text, "stub-model"
+
+    monkeypatch.setattr(main, "generate_answer", fake_generate)
+
+    response = client.post("/agent/stream", json={"question": "库里有哪些论文？", "max_steps": 3})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+    events = []
+    for line in response.text.splitlines():
+        if line.startswith("data: "):
+            events.append(json.loads(line[6:]))
+    types = [event["type"] for event in events]
+    assert "plan" in types
+    assert "step" in types
+    assert "final" in types
+    assert types[-1] == "done"
+    final = next(event["result"] for event in events if event["type"] == "final")
+    assert final["answer"] == "库内目前没有已解析论文。"
+    assert final["plan"][0]["task"] == "查库里有哪些论文"
+
+
+def test_run_agent_on_event_contract(tmp_path, monkeypatch, offline_models):
+    monkeypatch.setattr(main, "PARSED_DIR", tmp_path / "empty-parsed")
+    replies = iter([
+        '{"tool": "list_papers", "arguments": {}}',
+        '{"answer": "完成"}',
+    ])
+
+    async def fake_generate(prompt: str, model: str):
+        if "任务规划器" in prompt:
+            return '{"plan": [{"task": "规划任务", "status": "pending"}]}', "stub-model"
+        return next(replies), "stub-model"
+
+    monkeypatch.setattr(main, "generate_answer", fake_generate)
+
+    events = []
+
+    async def on_event(event):
+        events.append(event)
+
+    result = asyncio.run(tools.run_agent("测试问题", 2, on_event=on_event))
+    assert [event["type"] for event in events] == ["plan", "step", "final"]
+    assert result["answer"] == "完成"

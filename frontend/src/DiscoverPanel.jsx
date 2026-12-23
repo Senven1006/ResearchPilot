@@ -112,7 +112,13 @@ function FeedCard({ item, onVote }) {
             rel="noreferrer"
             style={{ fontSize: '12px', color: '#1f8a5f', display: 'inline-flex', gap: '3px', alignItems: 'center' }}
           >
-            <ArrowUpToLine size={12} /> 有开源代码
+            <ArrowUpToLine size={12} /> {
+              item.github_status === 'verified'
+                ? `开源代码（已验证可访问${item.github_stars ? ` ★${item.github_stars}` : ''}）`
+                : item.github_status === 'not_found'
+                  ? '有 GitHub 地址（仓库不存在）'
+                  : '检测到开源地址（未核实）'
+            }
           </a>
         )}
         <a
@@ -388,6 +394,9 @@ export default function DiscoverPanel({ open, onClose }) {
               {feed?.stats && (
                 <span style={{ color: '#8d87a8' }}>
                   已收 {feed.stats.items} 篇 · 赞 {feed.stats.upvotes} · 踩 {feed.stats.downvotes}
+                  {feed.auto_refresh?.enabled
+                    ? ` · 自动追踪：每 ${feed.auto_refresh.hours} 小时`
+                    : ' · 自动追踪：已关闭'}
                 </span>
               )}
             </div>

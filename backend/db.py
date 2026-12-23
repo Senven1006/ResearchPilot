@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS feed_items (
     updated     TEXT,
     comment     TEXT,
     github_url  TEXT,
+    github_status TEXT DEFAULT '',
+    github_stars  INTEGER DEFAULT 0,
     fetched_at  TEXT NOT NULL
 );
 
@@ -68,9 +70,21 @@ def _connect() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    """建表（幂等），应用启动时调用一次。"""
+    """建表（幂等），应用启动时调用一次；旧库自动补列。"""
     with _LOCK, _connect() as connection:
         connection.executescript(SCHEMA)
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(feed_items)").fetchall()
+        }
+        if "github_status" not in columns:
+            connection.execute(
+                "ALTER TABLE feed_items ADD COLUMN github_status TEXT DEFAULT ''"
+            )
+        if "github_stars" not in columns:
+            connection.execute(
+                "ALTER TABLE feed_items ADD COLUMN github_stars INTEGER DEFAULT 0"
+            )
 
 
 def _now() -> str:
@@ -87,6 +101,7 @@ def upsert_items(items: list[dict]) -> int:
             item["arxiv_id"], item.get("title", ""), item.get("abstract", ""),
             item.get("authors", ""), item.get("categories", ""), item.get("published", ""),
             item.get("updated", ""), item.get("comment", ""), item.get("github_url", ""),
+            item.get("github_status", ""), int(item.get("github_stars") or 0),
             stamp,
         )
         for item in items
@@ -95,13 +110,14 @@ def upsert_items(items: list[dict]) -> int:
         connection.executemany(
             "INSERT INTO feed_items "
             "(arxiv_id, title, abstract, authors, categories, published, updated, comment, "
-            " github_url, fetched_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            " github_url, github_status, github_stars, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(arxiv_id) DO UPDATE SET "
             "title=excluded.title, abstract=excluded.abstract, authors=excluded.authors, "
             "categories=excluded.categories, published=excluded.published, "
             "updated=excluded.updated, comment=excluded.comment, "
-            "github_url=excluded.github_url, fetched_at=excluded.fetched_at",
+            "github_url=excluded.github_url, github_status=excluded.github_status, "
+            "github_stars=excluded.github_stars, fetched_at=excluded.fetched_at",
             rows,
         )
     return len(rows)

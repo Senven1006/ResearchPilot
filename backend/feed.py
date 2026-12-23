@@ -61,7 +61,8 @@ def _normalize(values: list[float]) -> list[float]:
 
 
 def _reason(relevance: float, best_title: str, code: bool, github: str,
-            recency: float, vote: int, has_library: bool = True) -> str:
+            recency: float, vote: int, has_library: bool = True,
+            github_status: str = "", github_stars: int = 0) -> str:
     parts = []
     if not has_library:
         parts.append("库内还没有可比对的论文，暂按时效与代码排序")
@@ -70,7 +71,14 @@ def _reason(relevance: float, best_title: str, code: bool, github: str,
     else:
         parts.append(f"与库内主题相似度 {relevance:.2f}")
     if code and github:
-        parts.append(f"含开源代码（{github.replace('https://github.com/', '')}）")
+        short = github.replace("https://github.com/", "")
+        if github_status == "verified":
+            stars = f"，★{github_stars}" if github_stars else ""
+            parts.append(f"含开源代码（已验证仓库可访问：{short}{stars}）")
+        elif github_status == "not_found":
+            parts.append(f"摘要里有 GitHub 地址但仓库不存在（{short}）")
+        else:
+            parts.append(f"摘要里检测到开源地址（未核实仓库：{short}）")
     if recency >= 0.75:
         parts.append("最近 10 天内发布")
     elif recency >= 0.35:
@@ -151,8 +159,11 @@ async def score_items(items: list[dict], library_docs: list[dict],
             "has_code": bool(code),
             "vote": vote,
             "best_match": best_title,
+            "github_status": item.get("github_status", ""),
+            "github_stars": int(item.get("github_stars") or 0),
             "reason": _reason(relevance, best_title, bool(code),
-                              item.get("github_url", ""), recency, vote, bool(library_docs)),
+                              item.get("github_url", ""), recency, vote, bool(library_docs),
+                              item.get("github_status", ""), int(item.get("github_stars") or 0)),
         })
 
     scored.sort(key=lambda entry: (entry["score"], entry.get("published", "")), reverse=True)

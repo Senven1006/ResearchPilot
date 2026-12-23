@@ -19,9 +19,9 @@ const STATUS_STYLE = {
 }
 
 const STATUS_TEXT = {
-  solved_candidate: '可能已经有人做了',
-  partial: '可能做了一部分',
-  open: '还没人做',
+  solved_candidate: '存在较强的后续解决证据',
+  partial: '发现部分相关后续工作',
+  open: '当前文献库未发现解决证据',
 }
 
 const ROLE_STYLE = {
@@ -389,7 +389,7 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
       const res = await apiFetch('/api/graph/future-work', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filenames: [] }),
+        body: JSON.stringify({ filenames: [], use_model: true }),
       })
       const payload = await res.json()
       if (!res.ok) throw new Error(payload.detail || '抽取失败')
@@ -686,7 +686,7 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
                 论文自己说的「以后要做什么」
               </div>
               <div style={{ fontSize: '11.5px', color: '#8d87a8', lineHeight: 1.6, marginBottom: '8px' }}>
-                从论文的「未来工作 / 结论」里抽出想做的事（每句都能在原文里逐字找到），再看后来入库的论文有没有把它做掉。
+                从论文的「未来工作 / 结论」里抽出想做的事（每句都能在原文里逐字找到），再看后来入库的论文有没有相关后续工作。
               </div>
               <button
                 type="button"
@@ -708,7 +708,7 @@ export default function GraphPanel({ open, onClose, onAsk, onOpenPaper }) {
               {future && (
                 <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div style={{ fontSize: '11.5px', color: '#8d87a8' }}>
-                    共 {future.count} 条 · 提取方式：{future.method === 'llm+verbatim-check' ? '模型归纳（引文逐字核对）' : '按规则抽取'}
+                    共 {future.count} 条 · 提取方式：{future.method === 'llm+verbatim-check' ? '模型归纳（引文逐字核对）' : '按规则抽取（模型不可用时回退）'}
                   </div>
                   {(future.ideas || []).slice(0, 8).map((idea, index) => (
                     <div key={index} style={{

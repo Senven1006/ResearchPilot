@@ -26,8 +26,8 @@
 | 写作 Copilot | 由 idea 生成 Abstract / Introduction / Related Work 框架（参考文献仅取自库内真实论文）、生成 Mermaid / Graphviz / TikZ / Matplotlib 拓扑图脚本、中→英学术翻译 |
 | 数据可视化 | CSV 列画像、统计表、折线 / 柱状 / 三维透视雷达图（SVG）、由数据统计量确定性生成的学术图注 |
 | 引用图谱 | 用 arXiv 编号与参考文献条目建库内引用边（NetworkX），算 PageRank / 入度 / 共被引，输出「基石论文」与图谱驱动的综述骨架（基石文献 → 方法演化 → 库内引用关系 → 研究缺口）；**前端「学术图谱」页**用 Canvas 自绘力导向网络：节点大小=PageRank、颜色分基石/普通/外部、支持悬停、点击详情、年份过滤与一键生成综述 |
-| 研究前沿 | 从 Future Work / Conclusion / Discussion 抽 idea（引文逐字校验），与更晚的库内论文比对，给出「疑似已解决 / 疑似部分解决 / 仍未解决」三档，每条附证据句与页码 |
-| 论文发现 | arXiv 分类/关键词抓取（SQLite 存储）、按「相关性 + 时效 + 开源代码」打分的推荐（附确定性理由）、点赞/踩反馈、引用含金量四档评分（核心/一般/应付式/未被正文引用）、按参考文献标题检索 arXiv 的下钻（命中需确认才入库，未命中明确标注） |
+| 研究前沿 | 从 Future Work / Conclusion / Discussion 抽 idea（引文逐字校验），与更晚的库内论文比对，给出「存在较强后续解决证据 / 发现部分相关后续工作 / 当前文献库未发现解决证据」三档，每条附证据句与页码 |
+| 论文发现 | arXiv 分类/关键词抓取（SQLite 存储，每日自动追踪 + 手动刷新）、按「相关性 + 时效 + 开源代码」打分的推荐（附确定性理由与 GitHub 仓库核实状态）、点赞/踩反馈、引用含金量四档评分（核心/一般/应付式/未被正文引用）、按参考文献标题检索 arXiv 的下钻（命中需确认才入库，未命中明确标注） |
 | 工具注册表与 Agent | 把检索、图谱查询、arXiv 元数据、断言核验封装成 7 个带 JSON Schema 的工具（`GET /tools`），模型可自选调用（`POST /agent/ask`，最多 6 步）；**前端「Agent 助手」页**展示工具清单、逐步执行轨迹（工具 / 参数 / 观察）与最终答案 |
 
 ---
@@ -96,7 +96,7 @@ ResearchPilot/
 │   ├── feed.py              # 推荐打分：相关性 / 时效 / 代码 + 反馈调权
 │   ├── citation_quality.py  # 引用含金量：核心 / 一般 / 应付式 / 未被引用
 │   ├── drilldown.py         # 按参考文献标题检索 arXiv + 模糊匹配
-│   ├── future_work.py       # Future Work 抽取 + 对照后续论文判「疑似已解决」
+│   ├── future_work.py       # Future Work 抽取 + 对照后续论文判「是否有后续解决证据」
 │   ├── db.py                # SQLite：feed 条目与点赞/踩
 │   ├── tools.py             # 7 个带 JSON Schema 的工具 + 模型自选调用的有界循环
 │   ├── fetch_arxiv_corpus.py # 下载并索引一批 arXiv 论文（建图/评测语料）
@@ -226,7 +226,7 @@ npm run dev                     # 默认 http://localhost:5173
 ```bash
 cd ResearchPilot/backend
 pip install -r requirements-dev.txt      # 含 pytest
-python -m pytest                         # 68 个用例，约 4.5 秒
+python -m pytest                         # 73 个用例，约 17.9 秒
 ```
 
 覆盖范围：健康检查与降级后端、结构化解析（标题树 / 参考文献切分）、入库与原件留档、内容级去重、问答证据与断言核验（含刻意答错数字被标出）、划词翻译与缓存、分章节翻译的缓存命中、CSV 图表生成、非 CSV 拒绝、库内文献回填、越界引用检测、鉴权开关（无 token / 错 token / header / `?token=` 四种情况）、`/api` 前缀改写、演示数据生成、引用图谱（建边/PageRank/共被引/综述骨架）、工具注册表与 Agent 循环（含参数校验、arXiv 缓存、步数上限）。
@@ -294,6 +294,9 @@ $env:CHROMA_PATH="D:\ResearchPilot\data\deploy-test\chroma"
 |---|---|---|---|
 | `DEEPSEEK_API_KEY` | 二选一 | 空 | 填了就走在线模式（无需 Ollama）；留空则必须让 Ollama 可用 |
 | `DEEPSEEK_MODEL` | 否 | `deepseek-chat` | 在线模型名（兼容端点按其文档改） |
+| `FEED_AUTO_REFRESH` | 否 | `1` | 设为 `0` 关闭后台每日自动追踪 arXiv |
+| `FEED_REFRESH_HOURS` | 否 | `24` | 自动追踪间隔（小时） |
+| `FEED_AUTO_CATEGORIES` | 否 | `cs.CL,cs.LG` | 自动追踪订阅的 arXiv 分类 |
 | `DEEPSEEK_BASE_URL` | 否 | `https://api.deepseek.com` | 在线模型网关 |
 | `OLLAMA_BASE_URL` | 否 | `http://127.0.0.1:11434` | 本地模型服务地址；连不上会自动降级 |
 | `LOCAL_CHAT_MODEL` | 否 | `qwen2.5:7b` | 本地对话模型（未下载时自动改用在线模型） |
@@ -344,14 +347,14 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 | 引用图谱 | `GET /graph/summary`、`POST /graph/review` | 库内引用图谱（PageRank / 入度 / 共被引）、基石论文、图谱驱动综述骨架 |
 | 工具与 Agent | `GET /tools`、`POST /tools/{name}`、`POST /agent/ask` | 工具 JSON Schema、单工具调用、模型自选工具的有界循环（含每步观察） |
 | 论文发现 | `POST /feed/refresh`、`GET /feed`、`POST /feed/{arxiv_id}/vote`、`GET /papers/reference-quality`、`POST /papers/drilldown`、`POST /papers/drilldown/import` | arXiv 抓取、推荐打分与反馈、引用含金量、参考文献下钻与入库 |
-| 研究前沿 | `POST /graph/future-work` | 抽取未来工作，对照更晚论文判「疑似已解决 / 部分 / 仍未解决」 |
+| 研究前沿 | `POST /graph/future-work` | 抽取未来工作，对照更晚论文判「较强解决证据 / 部分相关后续 / 未发现解决证据」 |
 
 ---
 
 ## 7. 已知限制
 
 1. **无幻觉参考文献的代价**：框架生成的文献只能来自你已索引的论文，库内没有就不会产出，也不做外部检索。
-2. **扫描件**：表格与公式不做结构化抽取（仅 OCR 正文 + 编号规则推标题），OCR 单次默认最多 20 页。
+2. **扫描件**：无文字层的页走 OCR 后同时进入段落检索库与结构化单元（问答可以搜到）；表格与公式仍不做结构化抽取，OCR 单次默认最多 40 页。
 3. **公式**为近似 LaTeX（字体符号映射 + 上下标推断），会标注置信度并保留原始文本。
 4. **翻译耗时受模型输出吞吐限制**：一篇 15 页论文全量翻译约数分钟，因此默认按章节渐进翻译；参考文献不翻译。
 5. 单文档解析上限 600 页；图表为 SVG（三维雷达为分层透视效果，非真三维坐标系）。

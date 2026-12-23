@@ -331,14 +331,14 @@ def to_payload(merged: list[Idea], model_used: bool) -> dict:
         ],
         "count": len(ordered),
         "method": "llm+verbatim-check" if model_used else "deterministic",
-        "note": "状态是相似度比对给出的候选判断（疑似），每条都附原文引文与页码，可人工复核。",
+        "note": "状态仅基于当前文献库内更晚论文的文本比对给出（相似度/关键词覆盖），不代表领域全部最新进展；每条都附原文引文与页码，可人工复核。",
     }
 
 
 STATUS_LABELS = {
-    "solved_candidate": "疑似已有工作解决",
-    "partial": "疑似部分解决",
-    "open": "仍未解决",
+    "solved_candidate": "存在较强的后续解决证据",
+    "partial": "发现部分相关后续工作",
+    "open": "当前文献库未发现解决证据",
 }
 
 

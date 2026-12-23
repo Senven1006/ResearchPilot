@@ -146,20 +146,60 @@ export default function AgentPanel({ open, onClose }) {
     }
     setLoading(true)
     setError('')
-    setResult(null)
+    setResult({ plan: [], steps: [], answer: '', streaming: true })
     try {
-      const res = await apiFetch('/api/agent/ask', {
+      // SSE 流式接口：先出计划，再逐步出工具调用，最后出答案
+      const res = await apiFetch('/api/agent/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({ question: text, max_steps: maxSteps }),
       })
-      const payload = await res.json()
-      if (!res.ok) throw new Error(payload.detail || 'Agent 执行失败')
-      setResult(payload)
+      if (!res.ok || !res.body) {
+        const payload = await res.json().catch(() => ({}))
+        throw new Error(payload.detail || 'Agent 执行失败')
+      }
+
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let cut = buffer.indexOf('\n\n')
+        while (cut >= 0) {
+          const chunk = buffer.slice(0, cut)
+          buffer = buffer.slice(cut + 2)
+          const line = chunk.split('\n').find(item => item.startsWith('data:'))
+          if (line) {
+            let event = null
+            try {
+              event = JSON.parse(line.slice(5).trim())
+            } catch {
+              event = null
+            }
+            if (event?.type === 'plan') {
+              setResult(prev => ({ ...(prev || {}), plan: event.plan || [], steps: prev?.steps || [], streaming: true }))
+            } else if (event?.type === 'step') {
+              setResult(prev => ({
+                ...(prev || {}),
+                steps: [...(prev?.steps || []), event.step],
+                streaming: true,
+              }))
+            } else if (event?.type === 'final') {
+              setResult({ ...(event.result || {}), streaming: false })
+            } else if (event?.type === 'error') {
+              setError(event.detail || 'Agent 执行失败')
+            }
+          }
+          cut = buffer.indexOf('\n\n')
+        }
+      }
     } catch (err) {
       setError(err.message || 'Agent 执行失败')
     } finally {
       setLoading(false)
+      setResult(prev => (prev ? { ...prev, streaming: false } : prev))
     }
   }
 
@@ -271,7 +311,7 @@ export default function AgentPanel({ open, onClose }) {
                     <span style={{ fontSize: '11.5px', color: '#8d87a8' }}>{result.model || '本机模型'}</span>
                   </div>
                   <div style={{ fontSize: '13px', color: '#2c274d', lineHeight: 1.85, whiteSpace: 'pre-wrap' }}>
-                    {result.answer}
+                    {result.answer || (result.streaming ? '正在执行…' : '')}
                   </div>
                   {result.tools_used?.length > 0 && (
                     <div style={{ marginTop: '10px', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -289,6 +329,35 @@ export default function AgentPanel({ open, onClose }) {
                     </div>
                   )}
                 </div>
+
+                {result.plan?.length > 0 && (
+                  <div style={{
+                    border: '1px solid #eceaf8', borderRadius: '12px', padding: '12px 14px', background: '#fff',
+                  }}>
+                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '6px' }}>
+                      先拆成几步（任务计划）
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      {result.plan.map((item, index) => (
+                        <div
+                          key={index}
+                          style={{
+                            display: 'flex', gap: '8px', alignItems: 'flex-start', fontSize: '12.5px',
+                            color: '#4a4566', lineHeight: 1.55,
+                          }}
+                        >
+                          <span style={{
+                            color: item.status === 'done' ? '#1f8a5f' : '#8d87a8',
+                            fontWeight: 700, flexShrink: 0,
+                          }}>
+                            {item.status === 'done' ? '✓' : '○'}
+                          </span>
+                          <span>{index + 1}. {item.task}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#241f4d', marginBottom: '8px' }}>

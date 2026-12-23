@@ -1,4 +1,5 @@
 
+import asyncio
 import hashlib
 
 import json
@@ -13,7 +14,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
@@ -91,7 +92,7 @@ CHARTS_DIR = DATA_DIR / "charts"
 PAPERS_DIR = DATA_DIR / "papers"
 FEED_DB_PATH = DATA_DIR / "feed.db"
 db.configure(FEED_DB_PATH)
-MAX_OCR_PAGES = 20
+MAX_OCR_PAGES = 40
 UNIT_COLLECTION_NAME = "paper_units"
 EVIDENCE_MAX_CHARS = 1400
 COMPARE_MIN_PER_PAPER = 2
@@ -702,8 +703,8 @@ async def translate_paper_structure(
     }
 
 
-async def extract_pdf_chunks(content: bytes, filename: str) -> tuple[list[dict], int]:
-    """解析 PDF 并生成待索引文本块，返回 (chunks, page_count)。"""
+def extract_page_texts(content: bytes) -> tuple[list[str], int]:
+    """读取 PDF 每页的原生文字（不 OCR），超页数上限抛 413。"""
     try:
         with fitz.open(stream=content, filetype="pdf") as doc:
             if doc.page_count > MAX_PAGES:
@@ -711,34 +712,39 @@ async def extract_pdf_chunks(content: bytes, filename: str) -> tuple[list[dict],
                     status_code=413,
                     detail=f"当前版本最多处理 {MAX_PAGES} 页。",
                 )
-
-            page_count = doc.page_count
-            chunks = []
-            for page_number, page in enumerate(doc, start=1):
-                page_text = page.get_text("text").strip()
-                for chunk_number, text in enumerate(
-                    split_text(page_text)
-                ):
-                    chunk_id = hashlib.sha256(
-                        (
-                            filename + "|" + str(page_number) + "|"
-                            + str(chunk_number) + "|" + text
-                        ).encode("utf-8")
-                    ).hexdigest()
-
-                    chunks.append({
-                        "id": chunk_id,
-                        "text": text,
-                        "page": page_number,
-                        "chunk_number": chunk_number,
-                    })
-        return chunks, page_count
+            return [page.get_text("text").strip() for page in doc], doc.page_count
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(
             status_code=400, detail=f"PDF 解析失败：{exc}"
         ) from exc
+
+
+def chunks_from_page_texts(page_texts: list[str], filename: str) -> list[dict]:
+    """按页文字生成待索引文本块（与 extract_pdf_chunks 的旧切块规则完全一致）。"""
+    chunks = []
+    for page_number, page_text in enumerate(page_texts, start=1):
+        for chunk_number, text in enumerate(split_text((page_text or "").strip())):
+            chunk_id = hashlib.sha256(
+                (
+                    filename + "|" + str(page_number) + "|"
+                    + str(chunk_number) + "|" + text
+                ).encode("utf-8")
+            ).hexdigest()
+            chunks.append({
+                "id": chunk_id,
+                "text": text,
+                "page": page_number,
+                "chunk_number": chunk_number,
+            })
+    return chunks
+
+
+async def extract_pdf_chunks(content: bytes, filename: str) -> tuple[list[dict], int]:
+    """解析 PDF 并生成待索引文本块，返回 (chunks, page_count)。"""
+    page_texts, page_count = extract_page_texts(content)
+    return chunks_from_page_texts(page_texts, filename), page_count
 
 
 async def embed_and_store_chunks(
@@ -809,21 +815,27 @@ def fallback_units(
 
 
 async def index_structure_units(
-    content: bytes, filename: str, file_sha256: str
+    content: bytes, filename: str, file_sha256: str,
+    structure: dict | None = None,
 ) -> dict:
-    """解析版面结构，并把带位置锚点的检索单元写入单元库。"""
+    """解析版面结构，并把带位置锚点的检索单元写入单元库。
+
+    structure 由调用方传入时直接复用（保证分块索引与结构化单元来自同一份 OCR 结果，
+    不重复解析/重复 OCR）；否则自行解析（兼容旧调用）。
+    """
     info: dict = {}
     structured = True
 
     try:
-        parser = StructureParser(
-            content,
-            filename,
-            figure_dir=None,
-            ocr=False,
-            ocr_max_pages=0,
-        )
-        structure = parser.parse()
+        if structure is None:
+            parser = StructureParser(
+                content,
+                filename,
+                figure_dir=None,
+                ocr=False,
+                ocr_max_pages=0,
+            )
+            structure = parser.parse()
         units = build_units(structure)
         info = {
             "title": (structure.get("meta") or {}).get("title") or "",
@@ -924,15 +936,52 @@ def archive_paper(content: bytes, file_sha256: str) -> bool:
 async def index_one_pdf(
     content: bytes, filename: str, with_units: bool = True
 ) -> dict:
-    """解析并索引单个 PDF，返回该文件的入库结果。"""
-    file_sha256 = hashlib.sha256(content).hexdigest()
-    chunks, page_count = await extract_pdf_chunks(content, filename)
+    """解析并索引单个 PDF，返回该文件的入库结果。
 
+    统一流水线：原生文字 → 无文字的页走 OCR → 同一份结果同时生成
+    段落检索块（chunks）与结构化锚点单元（units），避免"能结构化阅读
+    但问答检索不到扫描件"的两套数据问题。
+    """
+    file_sha256 = hashlib.sha256(content).hexdigest()
+    page_texts, page_count = extract_page_texts(content)
+
+    needs_ocr = any(not text for text in page_texts)
+    structure = None
+    parser = None
+    if needs_ocr or with_units:
+        try:
+            parser = StructureParser(
+                content,
+                filename,
+                figure_dir=None,
+                ocr=True,
+                ocr_max_pages=MAX_OCR_PAGES,
+            )
+            structure = parser.parse()
+        except Exception:  # noqa: BLE001
+            parser = None
+            structure = None
+
+    ocr_pages = 0
+    if parser is not None:
+        for index, page in enumerate(parser.pages):
+            if index >= len(page_texts) or page_texts[index]:
+                continue
+            ocr_text = "\n".join(
+                block.get("text") or "" for block in (page.get("blocks") or [])
+            ).strip()
+            if ocr_text:
+                page_texts[index] = ocr_text
+                ocr_pages += 1
+
+    chunks = chunks_from_page_texts(page_texts, filename)
     if not chunks:
-        raise HTTPException(
-            status_code=422,
-            detail="未提取到可检索文字；扫描版 PDF 需要 OCR。",
-        )
+        detail = "未提取到可检索文字；"
+        if needs_ocr and ocr_pages == 0:
+            detail += "OCR 也未识别出文字（可能是空白页或图片过于模糊）。"
+        else:
+            detail += "请确认 PDF 是否包含可读文字。"
+        raise HTTPException(status_code=422, detail=detail)
 
     archived = archive_paper(content, file_sha256)
 
@@ -940,10 +989,11 @@ async def index_one_pdf(
         chunks, filename, file_sha256
     )
 
-    unit_info = (
-        await index_structure_units(content, filename, file_sha256)
-        if with_units else {}
-    )
+    unit_info = {}
+    if with_units:
+        unit_info = await index_structure_units(
+            content, filename, file_sha256, structure=structure,
+        )
 
     structure_summary = {
         key: unit_info.get(key)
@@ -960,6 +1010,7 @@ async def index_one_pdf(
         "page_count": page_count,
         "chunks_indexed": chunks_indexed,
         "units_indexed": unit_info.get("units", 0),
+        "ocr_pages": ocr_pages,
         "archived": archived,
         "structure": structure_summary,
     }
@@ -2102,6 +2153,18 @@ async def dataviz_chart(stem: str, name: str):
 # ------------------------------------------------- 论文发现（arXiv 追踪 / 推荐 / 下钻）
 
 DEFAULT_FEED_CATEGORIES = ["cs.CL", "cs.LG"]
+FEED_AUTO_REFRESH = os.getenv("FEED_AUTO_REFRESH", "1").strip().lower() not in {
+    "0", "false", "no", "off",
+}
+try:
+    FEED_REFRESH_HOURS = float(os.getenv("FEED_REFRESH_HOURS", "24") or 24)
+except ValueError:
+    FEED_REFRESH_HOURS = 24.0
+FEED_AUTO_CATEGORIES = [
+    item.strip() for item in os.getenv("FEED_AUTO_CATEGORIES", "cs.CL,cs.LG").split(",")
+    if item.strip()
+] or ["cs.CL"]
+
 
 
 class FeedRefreshRequest(BaseModel):
@@ -2163,6 +2226,57 @@ def _references_for(filename: str) -> list[dict]:
     return references
 
 
+async def _enrich_github(items: list[dict]) -> list[dict]:
+    """对条目里的 GitHub 地址做一次轻量核实（并发 4，超时 8 秒）。
+
+    github_status: verified=仓库 API 200；not_found=404；
+    unverified=网络失败/未查到（界面文案会如实写"未核实"）。
+    """
+    semaphore = asyncio.Semaphore(4)
+
+    async def one(item: dict) -> dict:
+        url = item.get("github_url") or ""
+        if not url:
+            return {**item, "github_status": "", "github_stars": 0}
+        async with semaphore:
+            try:
+                info = await arxiv_tracker.verify_github_repo(url)
+            except Exception:  # noqa: BLE001
+                info = {"status": "unverified", "stars": 0}
+        return {
+            **item,
+            "github_status": info.get("status", "unverified"),
+            "github_stars": int(info.get("stars") or 0),
+        }
+
+    return list(await asyncio.gather(*(one(item) for item in items)))
+
+
+async def refresh_feed_once(categories: list[str] | None = None,
+                            max_results: int = 40,
+                            fetcher=None) -> dict:
+    """拉取一批并写入 feed（定时任务与手动刷新共用）。"""
+    items = await arxiv_tracker.fetch_recent(
+        categories or FEED_AUTO_CATEGORIES, max_results, fetcher=fetcher
+    )
+    items = await _enrich_github(items)
+    stored = db.upsert_items(items)
+    return {"fetched": len(items), "stored": stored}
+
+
+async def _feed_auto_refresh_loop() -> None:
+    """后台定时刷新：启动后先刷新一次，之后每 FEED_REFRESH_HOURS 小时一次。"""
+    while True:
+        try:
+            result = await refresh_feed_once()
+            print(f"[feed] 自动刷新完成：{result}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001  网络失败下一次再试
+            print(f"[feed] 自动刷新失败：{exc}")
+        await asyncio.sleep(max(0.5, FEED_REFRESH_HOURS) * 3600)
+
+
 @app.post("/feed/refresh")
 async def feed_refresh(request: FeedRefreshRequest):
     """拉一批 arXiv 新论文进 feed（分类订阅或关键词检索）。"""
@@ -2174,6 +2288,7 @@ async def feed_refresh(request: FeedRefreshRequest):
     except arxiv_tracker.ArxivError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    items = await _enrich_github(items)
     stored = db.upsert_items(items)
     return {
         "fetched": len(items),
@@ -2196,6 +2311,11 @@ async def feed_list(limit: int = Query(20, ge=1, le=100)):
         "items": scored,
         "stats": db.stats(),
         "weights": feed_scoring.WEIGHTS,
+        "auto_refresh": {
+            "enabled": FEED_AUTO_REFRESH,
+            "hours": FEED_REFRESH_HOURS,
+            "categories": FEED_AUTO_CATEGORIES,
+        },
         "note": "S = 0.50×相关性 + 0.30×时效 + 0.20×代码；点赞 +0.15、踩 −0.25。",
     }
 
@@ -2324,6 +2444,61 @@ async def agent_ask(request: AgentAskRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/agent/stream")
+async def agent_stream(request: AgentAskRequest):
+    """SSE 流式版 /agent/ask：先推计划，再推每一步，最后推完整结果。
+
+    前端用 fetch + ReadableStream 解析（EventSource 不支持 POST）。
+    事件类型：plan / step / final / error / done。
+    """
+    async def event_generator():
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def on_event(event):
+            await queue.put(event)
+
+        task = asyncio.create_task(
+            tools.run_agent(
+                request.question, request.max_steps, request.model, on_event=on_event,
+            )
+        )
+        try:
+            while True:
+                if task.done() and queue.empty():
+                    break
+                getter = asyncio.create_task(queue.get())
+                done, _ = await asyncio.wait(
+                    {getter, task}, return_when=asyncio.FIRST_COMPLETED,
+                )
+                if getter in done:
+                    event = getter.result()
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                else:
+                    getter.cancel()
+            try:
+                await task
+            except tools.ToolError as exc:
+                yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+            except Exception as exc:  # noqa: BLE001
+                yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+            yield "data: {\"type\": \"done\"}\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+
+
 # ------------------------------------------------------------ 引用图谱与综述
 
 
@@ -2404,10 +2579,13 @@ async def graph_future_work(request: FutureWorkRequest):
 
     generate = None
     if request.use_model:
-        resolved = await resolve_model(request.model)
-
-        async def generate(prompt: str):
-            return await generate_answer(prompt, resolved)
+        try:
+            resolved = await resolve_model(request.model)
+        except Exception:  # noqa: BLE001  没有可用模型时退回确定性抽取
+            resolved = None
+        if resolved:
+            async def generate(prompt: str):
+                return await generate_answer(prompt, resolved)
 
     payload = await future_work.build_future_work(
         units_by_paper, years, embed_texts, generate=generate, use_model=request.use_model,
@@ -2417,6 +2595,31 @@ async def graph_future_work(request: FutureWorkRequest):
         raise HTTPException(status_code=400, detail=payload.get("message") or "没有抽到未来工作。")
 
     return payload
+
+
+FEED_SCHEDULER_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def start_feed_scheduler():
+    """每日自动追踪 arXiv（FEED_AUTO_REFRESH=0 可关闭）。"""
+    global FEED_SCHEDULER_TASK
+    if not FEED_AUTO_REFRESH or FEED_SCHEDULER_TASK is not None:
+        return
+    FEED_SCHEDULER_TASK = asyncio.create_task(_feed_auto_refresh_loop())
+
+
+@app.on_event("shutdown")
+async def stop_feed_scheduler():
+    global FEED_SCHEDULER_TASK
+    task = FEED_SCHEDULER_TASK
+    FEED_SCHEDULER_TASK = None
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
 
 
 @app.on_event("startup")

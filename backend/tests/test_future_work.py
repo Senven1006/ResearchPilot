@@ -69,7 +69,7 @@ def test_build_future_work_deterministic():
 
     assert payload["count"] >= 2
     assert payload["method"] == "deterministic"
-    assert "疑似" in payload["note"]
+    assert "当前文献库" in payload["note"]
 
     statuses = {item["status"] for item in payload["ideas"]}
     assert statuses <= {"open", "partial", "solved_candidate"}

@@ -508,14 +508,75 @@ async def _final_answer_without_tools(main, question: str, steps: list[dict],
     return text.strip(), model
 
 
+PLAN_SYSTEM_PROMPT = """你是科研任务规划器。根据用户问题与可用工具，先给出 3-6 步的执行计划。
+只输出 JSON，格式为：{{"plan": [{{"task": "一句话任务", "status": "pending"}}, ...]}}
+规则：
+1. 每步一句话中文，不超过 20 字；
+2. 不要输出 JSON 以外的任何文字；
+3. 计划要覆盖"先查资料再作答"，最后一步一般是整理答案。
+
+可用工具：{tool_names}
+用户问题：{question}
+"""
+
+DEFAULT_PLAN = [
+    "理解问题与库内已有资料",
+    "按需调用工具检索或分析",
+    "整理答案并核对证据",
+]
+
+
+def _plan_text(plan: list[dict]) -> str:
+    return "\n".join(
+        f"{index}. [{item.get('status', 'pending')}] {item.get('task', '')}"
+        for index, item in enumerate(plan, start=1)
+    )
+
+
+async def _make_plan(main, question: str, tools_text: str, resolved_model: str) -> list[dict]:
+    """调用模型生成任务计划；失败/格式不对时退回三步默认计划。"""
+    tool_names = "、".join(spec["name"] for spec in list_tools())
+    prompt = PLAN_SYSTEM_PROMPT.format(tool_names=tool_names, question=question)
+    try:
+        text, _ = await main.generate_answer(prompt, resolved_model)
+    except Exception:  # noqa: BLE001  规划失败不阻塞主循环
+        text = ""
+    action = _parse_action(text)
+    entries = action.get("plan") if isinstance(action, dict) else None
+    plan: list[dict] = []
+    if isinstance(entries, list):
+        for entry in entries[:6]:
+            if isinstance(entry, dict):
+                task = str(entry.get("task") or entry.get("step") or "").strip()
+            else:
+                task = str(entry).strip()
+            if task:
+                plan.append({"task": task[:60], "status": "pending"})
+    if not plan:
+        plan = [{"task": item, "status": "pending"} for item in DEFAULT_PLAN]
+    return plan
+
+
 async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
-                    model: str = "") -> dict:
-    """模型自选工具的有界循环：最多 max_steps 步，每步留痕。"""
+                    model: str = "", on_event=None) -> dict:
+    """模型自选工具的有界循环：最多 max_steps 步，每步留痕。
+
+    on_event：可选异步回调，依次收到 {"type": "plan"} / {"type": "step"} /
+    {"type": "final"}，供 SSE 流式接口实时推送（不传则行为不变）。
+    """
     main = _main()
 
     question = (question or "").strip()
     if not question:
         raise ToolError("question 不能为空。")
+
+    async def emit(kind: str, **payload) -> None:
+        if on_event is None:
+            return
+        try:
+            await on_event({"type": kind, **payload})
+        except Exception:  # noqa: BLE001  推送失败不影响执行
+            pass
 
     max_steps = max(1, min(int(max_steps), 6))
     # 空字符串表示"自动"：交给 resolve_model 决定用本地还是在线模型（与 /papers/ask 一致）
@@ -526,9 +587,14 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
     final_answer = ""
     used_model = ""
 
+    # 先让模型拆任务（Task Planning），计划随响应返回、也喂给每一步
+    plan = await _make_plan(main, question, tools_text, resolved_model)
+    await emit("plan", plan=plan)
+
     for remaining in range(max_steps, 0, -1):
         prompt = AGENT_SYSTEM_PROMPT.format(tools=tools_text, history=_history_text(steps))
-        prompt += f"\n\n本轮状态：本轮还剩 {remaining} 次工具调用机会。\n用户问题：{question}\n"
+        prompt += f"\n\n研究计划：\n{_plan_text(plan)}\n"
+        prompt += f"\n本轮状态：本轮还剩 {remaining} 次工具调用机会。\n用户问题：{question}\n"
         prompt += "\n请给出下一步的 JSON："
 
         text, used_model = await main.generate_answer(prompt, resolved_model)
@@ -556,12 +622,14 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
 
         if _repeated_call(steps, tool_name, arguments):
             # 原地打转：先提醒一次，仍重复就直接收尾，别浪费步数
-            steps.append({
+            skipped = {
                 "tool": tool_name,
                 "arguments": arguments,
                 "ok": False,
                 "observation": {"error": "与上一步完全相同，已跳过执行"},
-            })
+            }
+            steps.append(skipped)
+            await emit("step", step=skipped, index=len(steps))
             final_answer, used_model = await _final_answer_without_tools(
                 main, question, steps, tools_text, resolved_model
             )
@@ -579,12 +647,14 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
             observation = {"error": f"{type(exc).__name__}: {exc}"}
             ok = False
 
-        steps.append({
+        step = {
             "tool": tool_name,
             "arguments": arguments,
             "ok": ok,
             "observation": observation,
-        })
+        }
+        steps.append(step)
+        await emit("step", step=step, index=len(steps))
 
     if not final_answer and steps:
         # 预算用尽仍没给答案：补一次"只能回答"的调用，而不是把半截观察当答案
@@ -593,12 +663,19 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
         )
         stopped = "answered_after_budget"
 
-    return {
+    if final_answer:
+        for item in plan:
+            item["status"] = "done"
+
+    result = {
         "question": question,
         "answer": final_answer,
+        "plan": plan,
         "steps": steps,
         "tools_used": [step["tool"] for step in steps],
         "stopped_reason": stopped,
         "model": used_model,
         "max_steps": max_steps,
     }
+    await emit("final", result=result)
+    return result

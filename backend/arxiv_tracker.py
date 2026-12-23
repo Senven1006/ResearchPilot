@@ -124,3 +124,33 @@ async def fetch_by_query(query: str, max_results: int = 40,
     except Exception as exc:  # noqa: BLE001
         raise ArxivError(f"arXiv 检索失败：{exc}") from exc
     return parse_feed(xml_text)
+
+
+GITHUB_REPO_RE = re.compile(r"github\.com/([\w.-]+)/([\w.-]+)", re.I)
+
+
+async def verify_github_repo(url: str) -> dict:
+    """核实 GitHub 仓库是否真的存在（API 200=verified，404=not_found，失败=unverified）。
+
+    只做"仓库可访问"这一步，不代表代码能复现；界面文案会如实区分。
+    """
+    match = GITHUB_REPO_RE.search(url or "")
+    if not match:
+        return {"status": "unverified", "stars": 0}
+    owner = match.group(1)
+    repo = match.group(2).removesuffix(".git")
+    api = f"https://api.github.com/repos/{owner}/{repo}"
+    try:
+        async with httpx.AsyncClient(
+            timeout=8,
+            headers={"User-Agent": "ResearchPilot/0.6", "Accept": "application/vnd.github+json"},
+        ) as client:
+            response = await client.get(api)
+        if response.status_code == 200:
+            data = response.json()
+            return {"status": "verified", "stars": int(data.get("stargazers_count") or 0)}
+        if response.status_code == 404:
+            return {"status": "not_found", "stars": 0}
+        return {"status": "unverified", "stars": 0}
+    except Exception:  # noqa: BLE001  网络不可达时不阻塞刷新
+        return {"status": "unverified", "stars": 0}

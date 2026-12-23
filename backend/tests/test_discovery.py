@@ -324,3 +324,41 @@ def test_drilldown_endpoint_uses_references(client, parsed_with_refs, monkeypatc
 def test_drilldown_import_rejects_bad_id(client):
     response = client.post("/papers/drilldown/import", json={"arxiv_id": "not-an-id"})
     assert response.status_code == 400
+
+def test_feed_refresh_verifies_github_and_reports_status(client, feed_db, monkeypatch):
+    async def fake_fetch(categories, max_results):
+        return arxiv_tracker.parse_feed(atom_feed(2))
+
+    async def fake_verify(url):
+        return {"status": "verified", "stars": 7}
+
+    monkeypatch.setattr(arxiv_tracker, "fetch_recent", fake_fetch)
+    monkeypatch.setattr(arxiv_tracker, "verify_github_repo", fake_verify)
+
+    response = client.post("/feed/refresh", json={"categories": ["cs.CL"], "max_results": 3})
+    assert response.status_code == 200
+
+    listing = client.get("/feed?limit=10").json()
+    item = listing["items"][0]
+    assert item["github_status"] == "verified"
+    assert item["github_stars"] == 7
+    assert "已验证仓库可访问" in item["reason"]
+    assert "auto_refresh" in listing
+    assert listing["auto_refresh"]["categories"] == ["cs.CL", "cs.LG"]
+
+
+def test_refresh_feed_once_can_be_used_by_scheduler(feed_db, monkeypatch):
+    async def fake_fetch(categories, max_results, fetcher=None):
+        return arxiv_tracker.parse_feed(atom_feed(1))
+
+    async def fake_verify(url):
+        return {"status": "not_found", "stars": 0}
+
+    monkeypatch.setattr(arxiv_tracker, "fetch_recent", fake_fetch)
+    monkeypatch.setattr(arxiv_tracker, "verify_github_repo", fake_verify)
+
+    result = asyncio.run(main.refresh_feed_once(categories=["cs.CL"], max_results=3))
+    assert result == {"fetched": 1, "stored": 1}
+    assert main.db.stats()["items"] == 1
+    item = main.db.list_items(1)[0]
+    assert item["github_status"] == "not_found"
