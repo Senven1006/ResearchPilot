@@ -81,7 +81,7 @@ ResearchPilot 的定位是：**把一篇（或一批）PDF 变成可检索、可
 | 可用性 | 无本地模型也能运行 | 嵌入降级为离线哈希、对话回落在线模型 |
 | 可追溯 | 任何结论可定位到页码与章节 | 证据单元带 page / section / anchor_type / ref |
 | 数据安全 | API Key 不入库、数据留在本地 | `.env` 已 gitignore；向量与缓存均在本地 `data/` |
-| 可维护 | 模块职责单一、注释覆盖关键算法 | 8 个后端模块按职责拆分，关键函数均有中文文档字符串 |
+| 可维护 | 模块职责单一、注释覆盖关键算法 | 16 个后端模块按职责拆分，关键函数均有中文文档字符串 |
 | 成本 | 翻译与问答可控 | 章节级翻译 + 段落哈希缓存，二次打开零模型调用 |
 
 ## 2.4 约束与假设
@@ -100,27 +100,33 @@ ResearchPilot 的定位是：**把一篇（或一批）PDF 变成可检索、可
 ```text
 +------------------ Presentation: React 19 + Vite ------------------+
 | QA (single / compare)   Reader (tree / table / figure / formula)  |
-| Bilingual reader        Writing Copilot (outline / chart / trans) |
+| Bilingual reader        Writing (outline / chart / trans)         |
+| Citation graph   Auto Agent (plan / stream)   Find new papers     |
 +-------------------------------+-----------------------------------+
                                 | /api reverse proxy -> 127.0.0.1:8000
 +-------------------------------v-----------------------------------+
-| API layer: FastAPI (main.py, 26 routes)                           |
-| token guard / CORS allowlist / validation / error mapping / paths |
-+------+----------+----------+----------+----------+---------------+
-       |          |          |          |          |
-+------v-----+ +--v-------+ +v--------+ +v--------+ +v---------+
-|pdf_structure| |embedding | |   qa    | |translat.| | writing  |
-|parse/OCR    | |backend   | |retrieve | |translate| |outline   |
-|1520 lines   | |137 lines | |611 lines| |215 lines| |215 lines |
-+------+-----+ +--+-------+ +-+-------+ +-+-------+ +-+--------+
-       |          |          |          |          |
-+------v----------v----------v----------v----------v---------------+
-| Storage & model layer                                            |
-| ChromaDB: research_papers / paper_units (+ *_hash fallback sets) |
-| File cache: data/parsed, figures, translated, charts             |
-| Models: Ollama (nomic-embed-text / qwen2.5:7b) - DeepSeek API    |
-| OCR: RapidOCR-onnxruntime (onnxruntime backend, no tesseract)    |
-+------------------------------------------------------------------+
+| API layer: FastAPI (main.py, 35 routes)   SSE: POST /agent/stream |
+| token guard / CORS allowlist / validation / error mapping         |
++------+----------+----------+----------+----------+----------+-----+
+       |          |          |          |          |          |
++------v-----+ +--v-------+ +v--------+ +v--------+ +v---------+ +v--------+
+|pdf_structure| |embedding | |   qa    | |translat.| | writing  | |dataviz |
+|parse/OCR    | |backend   | |retrieve | |translate| |outline   | |charts  |
++------+-----+ +--+-------+ +-+-------+ +-+-------+ +-+--------+ +-+------+
+       |          |           |            |             |           |
++------v----------v-----------v------------v-------------v-----------v-----+
+| Capability: citation_graph / future_work / tools / arxiv_tracker /       |
+| feed / citation_quality / drilldown / semantic_dedup / db(SQLite)        |
++------+-----------------------------+-------------------------------------+
+       |                             |
++------v-----------------------------v-------------------------------------+
+| Storage & model layer                                                    |
+| ChromaDB: research_papers / paper_units (+ *_hash fallback sets)         |
+| SQLite: feed_items / feedback (arXiv tracking + votes)                    |
+| File cache: data/parsed, figures, translated, charts, papers             |
+| Models: Ollama (nomic-embed-text / qwen2.5:7b) - DeepSeek API            |
+| OCR: RapidOCR-onnxruntime (onnxruntime backend, no tesseract)            |
++--------------------------------------------------------------------------+
 ```
 
 上图中各层职责与模块行数对应第 3.2 节；`_hash` 后缀是嵌入降级时使用的独立集合。
@@ -137,6 +143,14 @@ ResearchPilot 的定位是：**把一篇（或一批）PDF 变成可检索、可
 | `translation.py` | 分章节翻译、批量并发、磁盘缓存 | `translate_structure` / `translate_texts` |
 | `writing.py` | 无幻觉框架、拓扑图脚本、学术翻译 | `build_outline_prompt` / `validate_citations` |
 | `dataviz.py` | CSV 画像、SVG 图表、确定性图注 | `build_report` |
+| `citation_graph.py` | 库内引用边、PageRank、共被引、基石论文、综述骨架 | `load_papers` / `build_graph` / `analyze` / `review_outline` |
+| `future_work.py` | Future Work 抽取与后续论文比对 | `build_future_work` |
+| `tools.py` | 7 个工具注册、Agent 规划/循环/流式事件 | `invoke` / `run_agent` |
+| `arxiv_tracker.py` | arXiv 抓取、Atom 解析、GitHub 仓库核实 | `fetch_recent` / `verify_github_repo` |
+| `feed.py` | 推荐打分（相关性/时效/代码）与理由生成 | `score_items` |
+| `citation_quality.py` | 引用含金量四档与证据定位 | `reference_quality` |
+| `drilldown.py` | 按参考文献标题检索 arXiv、模糊匹配 | `match_references` |
+| `db.py` | SQLite：feed 条目与点赞/踩反馈 | `init_db` / `upsert_items` / `set_vote` |
 
 ## 3.3 核心数据流
 
