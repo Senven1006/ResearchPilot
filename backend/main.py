@@ -144,6 +144,9 @@ try:
 except ValueError:
     INGEST_WAIT_SECONDS = 15.0
 
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "0").strip().lower() in {
+    "1", "true", "yes", "on",
+}
 RATE_LIMIT_EXEMPT = {"/", "/health", "/docs", "/redoc", "/openapi.json"}
 RATE_LIMIT_UPLOAD_PATHS = {
     "/papers/index", "/papers/batch-index", "/papers/parse",
@@ -278,7 +281,10 @@ async def enforce_rate_limits(request, call_next):
     if path in RATE_LIMIT_EXEMPT or path.startswith("/assets/"):
         return await call_next(request)
 
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    forwarded = (
+        (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        if TRUST_PROXY_HEADERS else ""
+    )
     ip = forwarded or (request.client.host if request.client else "unknown")
     now = time.time()
 

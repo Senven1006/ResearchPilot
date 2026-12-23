@@ -48,3 +48,6 @@ services:
         value: "120"
       - key: MAX_CONCURRENT_INGESTS
         value: "1"
+      # Render 运行在反向代理后面，用 X-Forwarded-For 取真实客户端 IP
+      - key: TRUST_PROXY_HEADERS
+        value: "1"

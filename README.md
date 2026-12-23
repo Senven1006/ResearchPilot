@@ -315,6 +315,7 @@ $env:CHROMA_PATH="D:\ResearchPilot\data\deploy-test\chroma"
 | `UPLOAD_DAILY_MB` | 否 | `200` | 每个 IP 每日上传字节配额（MB） |
 | `MAX_CONCURRENT_INGESTS` | 否 | `1` | 同时执行的 PDF 入库任务数（全局闸门） |
 | `INGEST_WAIT_SECONDS` | 否 | `15` | 等待入库闸门的最长秒数，超时返回 429 |
+| `TRUST_PROXY_HEADERS` | 否 | `0` | 设为 `1` 时才信任 `X-Forwarded-For` 取客户端 IP（仅限可信反向代理后使用） |
 | `ALLOW_ORIGINS` | 否 | `http://127.0.0.1:5173,http://localhost:5173` | CORS 白名单，逗号分隔；填 `*` 放开所有来源 |
 | `MAX_PAGES` | 否 | `600` | 单文档页数上限；公网小内存实例（如 512 MB）建议收到 80–120 |
 | `FRONTEND_DIST` | 否 | `../frontend/dist` | 单容器部署时前端构建产物目录，存在则后端直接托管页面 |
