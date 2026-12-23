@@ -26,6 +26,7 @@ data/graphcorpus/
 data/eval/
 data/cache/
 data/_*
+data/feed.db
 uploads/
 *.log
 
