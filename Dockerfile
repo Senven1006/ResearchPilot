@@ -24,8 +24,13 @@ ENV PYTHONUNBUFFERED=1 \
     CHROMA_PATH=/data/chroma \
     PORT=8000
 
-# opencv / onnxruntime 的运行时依赖（无 X11 的精简版）
-RUN apt-get update \
+# 国内构建时可传 --build-arg APT_MIRROR=mirrors.aliyun.com，把 Debian 源换到镜像站
+ARG APT_MIRROR=
+RUN if [ -n "$APT_MIRROR" ]; then \
+      sed -i "s|deb.debian.org|$APT_MIRROR|g; s|security.debian.org|$APT_MIRROR|g" \
+        /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+    fi \
+ && apt-get update \
  && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 curl \
  && rm -rf /var/lib/apt/lists/*
 
