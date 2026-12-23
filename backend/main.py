@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 from pathlib import Path
 
 import chromadb
@@ -2048,6 +2049,98 @@ async def papers_status():
         "indexed_files": filenames,
         "files": files,
         "embedding_backend": state["backend"],
+    }
+
+
+@app.delete("/papers/{filename}")
+async def delete_paper(filename: str):
+    """删除一篇论文，并一致性清理段落索引、结构化单元、解析缓存、图表、译文与原件。"""
+    filename = (filename or "").strip()
+    if not filename:
+        raise HTTPException(status_code=400, detail="文件名不能为空。")
+
+    chunk_records = chunk_store().get(
+        where={"filename": filename}, include=["metadatas"]
+    )
+    unit_records = unit_store().get(
+        where={"filename": filename}, include=["metadatas"]
+    )
+    chunk_ids = chunk_records.get("ids") or []
+    unit_ids = unit_records.get("ids") or []
+
+    shas: set[str] = set()
+    for metadata in (
+        (chunk_records.get("metadatas") or [])
+        + (unit_records.get("metadatas") or [])
+    ):
+        if metadata and metadata.get("file_sha256"):
+            shas.add(str(metadata["file_sha256"]))
+
+    parsed_paths: list[Path] = []
+    parsed_payloads: list[dict] = []
+    if PARSED_DIR.exists():
+        for path in PARSED_DIR.glob("*.json"):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if payload.get("filename") != filename:
+                continue
+            parsed_paths.append(path)
+            parsed_payloads.append(payload)
+            if payload.get("sha256"):
+                shas.add(str(payload["sha256"]))
+            if re.fullmatch(r"[a-f0-9]{64}", path.stem):
+                shas.add(path.stem)
+
+    paper_exists = any((PAPERS_DIR / f"{sha}.pdf").exists() for sha in shas)
+    if not chunk_ids and not unit_ids and not parsed_paths and not paper_exists:
+        raise HTTPException(
+            status_code=404, detail=f"论文库里没有《{filename}》。"
+        )
+
+    if chunk_ids:
+        chunk_store().delete(ids=chunk_ids)
+    if unit_ids:
+        unit_store().delete(ids=unit_ids)
+    # 兜底：元数据里的 id 可能有缺失，按 filename 再删一次，保证不漏
+    try:
+        chunk_store().delete(where={"filename": filename})
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        unit_store().delete(where={"filename": filename})
+    except Exception:  # noqa: BLE001
+        pass
+
+    removed_files: list[str] = []
+
+    def _remove(path: Path) -> None:
+        if path.exists():
+            path.unlink(missing_ok=True)
+            removed_files.append(str(path.relative_to(DATA_DIR)))
+
+    for path in parsed_paths:
+        _remove(path)
+    for sha in sorted(shas):
+        _remove(PARSED_DIR / f"{sha}.json")
+        _remove(PAPERS_DIR / f"{sha}.pdf")
+        figures_dir = FIGURES_DIR / sha
+        if figures_dir.exists():
+            shutil.rmtree(figures_dir, ignore_errors=True)
+            removed_files.append(f"figures/{sha}")
+        if TRANSLATIONS_DIR.exists():
+            for path in TRANSLATIONS_DIR.glob(f"{sha}.*.json"):
+                _remove(path)
+
+    return {
+        "deleted": filename,
+        "chunks_removed": len(chunk_ids),
+        "units_removed": len(unit_ids),
+        "files_removed": removed_files,
+        "remaining_chunks": chunk_store().count(),
+        "remaining_units": unit_store().count(),
+        "sha256s": sorted(shas),
     }
 
 

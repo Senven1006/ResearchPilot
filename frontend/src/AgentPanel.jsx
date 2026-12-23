@@ -18,6 +18,9 @@ const STOP_REASON_TEXT = {
   max_steps: '步数用完',
 }
 
+const PLAN_STATUS_TEXT = { pending: '待执行', in_progress: '进行中', done: '已完成', failed: '失败' }
+const PLAN_STATUS_COLOR = { pending: '#8d87a8', in_progress: '#6c4bd8', done: '#1f8a5f', failed: '#c2410c' }
+
 function pretty(value) {
   try {
     return JSON.stringify(value, null, 2)
@@ -335,12 +338,18 @@ export default function AgentPanel({ open, onClose }) {
                           }}
                         >
                           <span style={{
-                            color: item.status === 'done' ? '#1f8a5f' : '#8d87a8',
+                            color: PLAN_STATUS_COLOR[item.status] || '#8d87a8',
                             fontWeight: 700, flexShrink: 0,
                           }}>
-                            {item.status === 'done' ? '✓' : item.status === 'in_progress' ? '●' : '○'}
+                            {item.status === 'done' ? '✓' : item.status === 'in_progress' ? '●' : item.status === 'failed' ? '✗' : '○'}
                           </span>
-                          <span>{index + 1}. {item.task}</span>
+                          <span style={{ flex: 1 }}>{index + 1}. {item.task}</span>
+                          <span style={{
+                            fontSize: '11px', color: PLAN_STATUS_COLOR[item.status] || '#8d87a8',
+                            flexShrink: 0,
+                          }}>
+                            {PLAN_STATUS_TEXT[item.status] || item.status}
+                          </span>
                         </div>
                       ))}
                     </div>

@@ -123,6 +123,21 @@ def sync_docs(stats: dict) -> None:
         path.write_text(text, encoding="utf-8")
 
 
+def sync_page_counts(tech_pages: int, intro_pages: int) -> None:
+    """用重建后 PDF 的真实页数回写 README（再由 build_summary 带进项目材料汇总）。"""
+    path = ROOT / "README.md"
+    text = path.read_text(encoding="utf-8")
+    text = re.sub(
+        r"(ResearchPilot-technical-doc\.pdf\)（)\d+( 页）)",
+        rf"\g<1>{tech_pages}\g<2>", text,
+    )
+    text = re.sub(
+        r"(ResearchPilot-project-intro\.pdf\)（)\d+( 页）)",
+        rf"\g<1>{intro_pages}\g<2>", text,
+    )
+    path.write_text(text, encoding="utf-8")
+
+
 def rebuild_docs() -> None:
     """文档数字改完后重生成两份 PDF（与提交包内的 PDF 保持一致）。"""
     subprocess.run([sys.executable, "docs/md_to_pdf.py"], cwd=ROOT, check=True)
@@ -280,6 +295,7 @@ def main() -> int:
     tech_pages = pdf_pages(tech_pdf)
     shutil.copy2(tech_pdf, docs / f"技术文档-{tech_pages}页.pdf")
     intro_pages = pdf_pages(intro_pdf)
+    sync_page_counts(tech_pages, intro_pages)
     shutil.copy2(intro_pdf, docs / f"作品介绍文档-{intro_pages}页.pdf")
 
     summary = build_summary()

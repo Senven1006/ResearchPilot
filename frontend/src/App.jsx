@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Activity, BookOpen, Bot, Compass, Download, FileText, FolderOpen, GitBranch,
   GraduationCap, MessageSquare, Plus, Send, Settings2,
-  ShieldCheck, Sparkles, Upload, PanelLeftClose,
+  ShieldCheck, Sparkles, Upload, PanelLeftClose, Trash2,
 } from 'lucide-react'
 import './App.css'
 import StructurePanel from './StructurePanel'
@@ -546,6 +546,36 @@ useEffect(() => {
     })
   }
 
+  async function deletePaper(paper) {
+    const accepted = await askConfirm(
+      `确定从论文库删除《${paper.name}》吗？\n\n` +
+      '会同时清理：段落检索索引、结构化锚点单元、解析缓存、图表、译文缓存与原始 PDF。此操作不可恢复。'
+    )
+    if (!accepted) return
+
+    try {
+      const res = await apiFetch(`${API}/papers/${encodeURIComponent(paper.name)}`, {
+        method: 'DELETE',
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || '删除失败')
+
+      const nextPaper = papers.find(item => item.name !== paper.name) || null
+      setPapers(prev => prev.filter(item => item.name !== paper.name))
+      setLibraryFiles(prev => prev.filter(name => name !== paper.name))
+      setLibraryEntries(prev => prev.filter(entry => entry.filename !== paper.name))
+      setActivePaper(prev => (prev?.name === paper.name ? nextPaper : prev))
+      setNotice(
+        `已删除《${paper.name}》：清理 ${data.chunks_removed ?? 0} 个段落块、` +
+        `${data.units_removed ?? 0} 个结构化单元、${data.files_removed?.length ?? 0} 个文件。`
+      )
+      await loadHealth()
+      await loadLibrary()
+    } catch (error) {
+      setNotice(`删除失败：${error.message}`)
+    }
+  }
+
   function resolveConfirm(accepted) {
     setConfirmDialog(null)
     const resolve = confirmResolverRef.current
@@ -968,6 +998,20 @@ useEffect(() => {
       >
         <Download size={14} />
       </a>
+    )}
+    {entry && (
+      <button
+        type="button"
+        className="paper-download"
+        title={`删除论文：${paper.name}`}
+        onClick={event => {
+          event.stopPropagation()
+          deletePaper(paper)
+        }}
+        style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer' }}
+      >
+        <Trash2 size={14} />
+      </button>
     )}
   </div>
   )

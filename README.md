@@ -8,7 +8,7 @@
 
 ---
 
-> 交付文档：技术文档见 [`docs/ResearchPilot-technical-doc.pdf`](docs/ResearchPilot-technical-doc.pdf)（30 页），
+> 交付文档：技术文档见 [`docs/ResearchPilot-technical-doc.pdf`](docs/ResearchPilot-technical-doc.pdf)（31 页），
 > 作品介绍文档见 [`docs/ResearchPilot-project-intro.pdf`](docs/ResearchPilot-project-intro.pdf)（13 页），
 > 源文件为 [`docs/technical-doc.md`](docs/technical-doc.md)，由 [`docs/md_to_pdf.py`](docs/md_to_pdf.py) 渲染。
 > 直链下载：<https://raw.githubusercontent.com/Senven1006/ResearchPilot/main/docs/ResearchPilot-technical-doc.pdf>
@@ -17,7 +17,7 @@
 
 | 模块 | 能力 |
 |---|---|
-| PDF 文件管理 | 单篇 / 批量上传、内容哈希去重、arXiv 版本识别、正文级语义去重与保留建议；同一次批量里选到多版本会先提示 |
+| PDF 文件管理 | 单篇 / 批量上传、内容哈希去重、arXiv 版本识别、正文级语义去重与保留建议；同一次批量里选到多版本会先提示；**删除论文**时一致性清理 Chroma 段落 / 结构化单元 / 解析缓存 / 图表 / 译文 / 原件，前端侧栏带确认的删除按钮 |
 | 结构化解析 | 标题 / 作者 / 机构 / 摘要、一至三级标题树、表格、图表（裁图）、公式（近似 LaTeX）、参考文献、附录；扫描件自动 OCR |
 | 抗幻觉问答 | 结构化锚点检索、混合检索（向量 + BM25 + 数字命中）、逐句断言核验（已核验 / 弱支持 / 未支持）、证据不足自动弃答 |
 | 跨文献推理 | 多篇对比模式，按论文配额保证双侧有据，输出「维度 × 论文」对照表并标注「仅一侧有据」 |
@@ -28,7 +28,7 @@
 | 引用图谱 | 用 arXiv 编号与参考文献条目建库内引用边（NetworkX），算 PageRank / 入度 / 共被引，输出「基石论文」与图谱驱动的综述骨架（基石文献 → 方法演化 → 库内引用关系 → 研究缺口）；**前端「引用关系图」页**用 Canvas 自绘力导向网络：节点大小=PageRank、颜色分基石/普通/外部、支持悬停、点击详情、年份过滤与一键生成综述 |
 | 研究前沿 | 从 Future Work / Conclusion / Discussion 抽 idea（引文逐字校验），与更晚的库内论文比对，给出「存在较强后续解决证据 / 发现部分相关后续工作 / 当前文献库未发现解决证据」三档，每条附证据句与页码 |
 | 论文发现 | arXiv 分类/关键词抓取（SQLite 存储，每日自动追踪 + 手动刷新）、按「相关性 + 时效 + 开源代码」打分的推荐（附确定性理由与 GitHub 仓库核实状态）、点赞/踩反馈、引用含金量四档评分（核心/一般/应付式/未被正文引用）、按参考文献标题检索 arXiv 的下钻（命中需确认才入库，未命中明确标注） |
-| 工具注册表与 Agent | 把检索、图谱、arXiv、核验、**找新论文 feed、引用含金量、参考文献下钻、Future Work** 封装成 11 个带 JSON Schema 的工具（`GET /tools`）；模型先拆任务再自选调用（`POST /agent/ask` 默认 4 步、上限 6 步；`POST /agent/stream` SSE 实时推送计划与轨迹）；**前端「自动助手」页**展示工具清单、任务计划、每步对应的计划编号与观察 |
+| 工具注册表与 Agent | 把检索、图谱、arXiv、核验、**找新论文 feed、引用含金量、参考文献下钻、Future Work** 封装成 11 个带 JSON Schema 的工具（`GET /tools`）；模型先拆任务再自选调用（`POST /agent/ask` 默认 4 步、上限 6 步；`POST /agent/stream` SSE 每步之后都推送更新后的计划状态，失败步骤标 `failed` 并自动重规划后续步骤）；**前端「自动助手」页**展示工具清单、任务计划（待执行 / 进行中 / 已完成 / 失败）、每步对应的计划编号与观察 |
 
 ---
 
@@ -194,7 +194,7 @@ npm run dev                     # 默认 http://localhost:5173
 3. 打开「结构化解析」→ 查看标题树 / 表格 / 图表 / 公式 / 参考文献。
 4. 点「中英对照」→ 当前章节先出译文，读完点「继续翻译」译下一节。
 5. 侧栏「写作助手」→ 生成框架（参考文献来自库内论文）；「数据图表」上传 `samples/training-log.csv` → 一张表出**折线 + 柱状 + 三维雷达**三张图与确定性图注（示例见下表）。
-6. 侧栏论文列表里，每篇论文名右侧有一个下载图标（鼠标移上去才显示）→ 点它取回入库时留档的原始 PDF（见 §6 的 `/papers/file/{sha256}`）。
+6. 侧栏论文列表里，每篇论文名右侧有下载与删除两个按钮（鼠标移上去才显示）：下载取回入库时留档的原始 PDF（见 §6 的 `/papers/file/{sha256}`）；删除会先弹确认框，随后一致性清理该论文的索引、结构化单元、解析缓存、图表、译文与原件。
 7. 侧栏「引用关系图」→ 看谁引用了谁：圆点越大越关键，紫色是被引最多的核心论文；可拖动缩放、年份过滤，右侧能生成综述提纲。
 8. 侧栏「自动助手」→ 输入「库里有哪几篇论文？其中哪篇被引最多？」→ 看它先拆计划、再调 `list_papers` / `citation_graph`，每一步的工具、参数、观察都可展开核对，并标出对应计划第几步。
 9. 侧栏「找新论文」→ 看每日自动追踪的 arXiv 推荐（相关性/时效/开源代码 + GitHub 核实状态），看引用质量、顺着参考文献找原文。
@@ -229,7 +229,7 @@ cd ResearchPilot\backend
 ```bash
 cd ResearchPilot/backend
 pip install -r requirements-dev.txt      # 含 pytest
-python -m pytest                         # 78 个用例，约 17.19 秒
+python -m pytest                         # 80 个用例，约 10.79 秒
 ```
 
 覆盖范围：健康检查与降级后端、结构化解析（标题树 / 参考文献切分）、入库与原件留档、内容级去重、问答证据与断言核验（含刻意答错数字被标出）、划词翻译与缓存、分章节翻译的缓存命中、CSV 图表生成、非 CSV 拒绝、库内文献回填、越界引用检测、鉴权开关（无 token / 错 token / header / `?token=` 四种情况）、`/api` 前缀改写、演示数据生成、引用图谱（建边/PageRank/共被引/综述骨架）、工具注册表与 Agent 循环（含参数校验、arXiv 缓存、步数上限）。
@@ -342,6 +342,7 @@ ALLOW_ORIGINS=http://127.0.0.1:5173
 | 基础 | `GET /`、`GET /health`、`GET /papers/status`、`POST /chat` | 页面、健康检查、库内文件与单元统计（含原件可下载标记）、直连对话 |
 | 索引 | `POST /papers/index`、`POST /papers/batch-index` | 单篇 / 批量入库（`structure=true` 同步建结构化单元，同时留档原件） |
 | 原件 | `GET /papers/file/{sha256}` | 取回入库时留档的原始 PDF（sha256 为 64 位十六进制，缺失返回 404） |
+| 删除 | DELETE /papers/{filename} | 删除论文并一致性清理段落索引、结构化单元、解析缓存、图表、译文与原件 |
 | 去重 | `POST /papers/duplicates/check-file`、`GET /papers/duplicates/check`、`POST /papers/duplicates/semantic-check` | 字节去重、arXiv 版本、正文语义比对 |
 | 解析 | `POST /papers/parse`、`POST /papers/structure`、`GET /papers/structure/{id}`、`GET /papers/structure/{id}/figures/{name}` | 文本抽取、结构化解析、结果缓存、图表图片 |
 | 问答 | `POST /papers/ask`、`POST /papers/ask/stream` | `mode=single\|compare`，返回证据、断言核验、覆盖率；流式版按 `evidence → token → verification → done` 推送 |

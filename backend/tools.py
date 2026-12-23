@@ -689,6 +689,65 @@ async def _make_plan(main, question: str, tools_text: str, resolved_model: str,
     return plan
 
 
+REVISE_SYSTEM_PROMPT = """你是科研任务的重规划器。前面的计划有一步执行失败了，请根据失败原因调整"接下来还要做"的步骤。
+只输出 JSON，格式为：{{"plan": [{{"task": "一句话任务", "status": "pending"}}, ...]}}
+规则：
+1. 只写接下来要做的步骤（1-4 步），不要重复已完成的步骤；
+2. 每步一句话中文，不超过 20 字；
+3. 不要输出 JSON 以外的任何文字。
+
+当前计划：
+{plan}
+失败步骤：第 {step_no} 步「{task}」，调用 {tool}
+失败原因：{error}
+已执行步骤：
+{history}
+用户问题：{question}
+"""
+
+
+async def _revise_plan(main, question: str, plan: list[dict], failure: dict,
+                       history: list[dict], resolved_model: str,
+                       max_steps: int) -> list[dict]:
+    """工具失败后让模型调整"后续"计划；失败则保持原计划（已标 failed）。"""
+    failed_index = int(failure.get("plan_step") or 1)
+    prompt = REVISE_SYSTEM_PROMPT.format(
+        plan=_plan_text(plan),
+        step_no=failed_index,
+        task=failure.get("plan_task") or "",
+        tool=failure.get("tool") or "",
+        error=json.dumps(failure.get("observation"), ensure_ascii=False)[:600],
+        history=_history_text(history),
+        question=question,
+    )
+    try:
+        text, _ = await main.generate_answer(prompt, resolved_model)
+    except Exception:  # noqa: BLE001
+        return plan
+
+    action = _parse_action(text)
+    entries = action.get("plan") if isinstance(action, dict) else None
+    tasks: list[str] = []
+    if isinstance(entries, list):
+        for entry in entries[:max_steps]:
+            if isinstance(entry, dict):
+                task = str(entry.get("task") or entry.get("step") or "").strip()
+            else:
+                task = str(entry).strip()
+            if task:
+                tasks.append(task[:60])
+    if not tasks:
+        return plan
+
+    # 保留到失败步骤（含）为止的历史状态，用模型给的新步骤替换尚未开始的尾部
+    base = [dict(item) for item in plan[:failed_index]]
+    room = max(0, max_steps - len(base))
+    if room <= 0:
+        return plan
+    base.extend({"task": task, "status": "pending"} for task in tasks[:room])
+    return base
+
+
 def _claim_plan_step(plan: list[dict], requested) -> int:
     """把一次工具调用归到计划的某一步，并推进状态。
 
@@ -704,7 +763,7 @@ def _claim_plan_step(plan: list[dict], requested) -> int:
     except (TypeError, ValueError):
         candidate = None
 
-    if candidate is None or plan[candidate - 1].get("status") == "done":
+    if candidate is None or plan[candidate - 1].get("status") in {"done", "failed"}:
         # 模型没给编号时：优先推进到下一个还没开始的步骤，保证多步计划都会被走到
         candidate = next(
             (index for index, item in enumerate(plan, start=1)
@@ -712,7 +771,7 @@ def _claim_plan_step(plan: list[dict], requested) -> int:
             None,
         ) or next(
             (index for index, item in enumerate(plan, start=1)
-             if item.get("status") != "done"),
+             if item.get("status") not in {"done", "failed"}),
             1,
         )
 
@@ -755,7 +814,7 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
 
     # 先让模型拆任务（Task Planning），计划随响应返回、也喂给每一步
     plan = await _make_plan(main, question, tools_text, resolved_model, max_steps)
-    await emit("plan", plan=plan)
+    await emit("plan", plan=[dict(item) for item in plan])
 
     for remaining in range(max_steps, 0, -1):
         prompt = AGENT_SYSTEM_PROMPT.format(tools=tools_text, history=_history_text(steps))
@@ -800,7 +859,9 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
                 "observation": {"error": "与上一步完全相同，已跳过执行"},
             }
             steps.append(skipped)
+            plan[plan_step - 1]["status"] = "failed"
             await emit("step", step=skipped, index=len(steps))
+            await emit("plan", plan=[dict(item) for item in plan])
             final_answer, used_model = await _final_answer_without_tools(
                 main, question, steps, tools_text, resolved_model
             )
@@ -827,7 +888,17 @@ async def run_agent(question: str, max_steps: int = DEFAULT_MAX_STEPS,
             "observation": observation,
         }
         steps.append(step)
+        # 成功 → 立刻标 done；失败 → 标 failed，并让模型根据失败原因调整后续计划
+        plan[plan_step - 1]["status"] = "done" if ok else "failed"
         await emit("step", step=step, index=len(steps))
+        await emit("plan", plan=[dict(item) for item in plan])
+        if not ok and remaining > 1:
+            revised = await _revise_plan(
+                main, question, plan, step, steps, resolved_model, max_steps,
+            )
+            if revised is not plan:
+                plan = revised
+                await emit("plan", plan=[dict(item) for item in plan])
 
     if not final_answer and steps:
         # 预算用尽仍没给答案：补一次"只能回答"的调用，而不是把半截观察当答案

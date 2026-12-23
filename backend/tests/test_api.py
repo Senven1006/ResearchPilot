@@ -446,3 +446,49 @@ def test_ask_stream_event_order(client, offline_models, pdf_bytes, monkeypatch):
     assert evidence_event["evidence"]
     verification = events[-2]
     assert verification["verification"]["mode"] in {"numeric_only", "semantic", "skipped"}
+
+
+def test_delete_paper_cleans_index_cache_and_original(client):
+    import fitz
+
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 90), "Deletion Test Paper", fontsize=18)
+    page.insert_text((72, 130), "This paper exists only to verify cascading deletion.", fontsize=11)
+    content = document.tobytes()
+    document.close()
+
+    before_chunks = main.chunk_store().count()
+    before_units = main.unit_store().count()
+
+    response = client.post(
+        "/papers/index",
+        files={"file": ("only-for-delete.pdf", content, "application/pdf")},
+    )
+    assert response.status_code == 200, response.text
+    indexed = response.json()
+    sha = indexed["file_sha256"]
+    assert indexed["chunks_indexed"] >= 1
+    assert indexed["units_indexed"] >= 1
+    parsed_path = main.PARSED_DIR / f"{sha}.json"
+    paper_path = main.PAPERS_DIR / f"{sha}.pdf"
+    assert parsed_path.exists()
+    assert paper_path.exists()
+
+    deleted = client.delete("/papers/only-for-delete.pdf")
+    assert deleted.status_code == 200, deleted.text
+    body = deleted.json()
+    assert body["deleted"] == "only-for-delete.pdf"
+    assert body["chunks_removed"] >= 1
+    assert body["units_removed"] >= 1
+    assert str(parsed_path.relative_to(main.DATA_DIR)) in body["files_removed"]
+    assert str(paper_path.relative_to(main.DATA_DIR)) in body["files_removed"]
+    assert not parsed_path.exists()
+    assert not paper_path.exists()
+    assert body["remaining_chunks"] == before_chunks
+    assert body["remaining_units"] == before_units
+
+    status = client.get("/papers/status").json()
+    assert "only-for-delete.pdf" not in [item["filename"] for item in status.get("files", [])]
+    assert client.get(f"/papers/file/{sha}").status_code == 404
+    assert client.delete("/papers/only-for-delete.pdf").status_code == 404

@@ -344,7 +344,8 @@ def test_run_agent_on_event_contract(tmp_path, monkeypatch, offline_models):
         events.append(event)
 
     result = asyncio.run(tools.run_agent("测试问题", 2, on_event=on_event))
-    assert [event["type"] for event in events] == ["plan", "step", "final"]
+    assert [event["type"] for event in events] == ["plan", "step", "plan", "final"]
+    assert events[2]["plan"][0]["status"] == "done"
     assert result["answer"] == "完成"
 
 
@@ -394,3 +395,37 @@ def test_agent_tool_call_maps_to_plan_step(client, monkeypatch, offline_models):
     assert payload["steps"][0]["plan_task"] == "第二步核对引用"
     assert payload["plan"][0]["status"] == "pending"
     assert payload["plan"][1]["status"] == "done"
+
+
+def test_agent_failed_tool_emits_plan_updates_and_replans(client, monkeypatch, offline_models):
+    replies = iter([
+        '{"tool": "reference_quality", "arguments": {"filename": "does-not-exist.pdf"}, "plan_step": 1}',
+        '{"answer": "没有查到该论文的参考文献。"}',
+    ])
+
+    async def scripted(prompt: str, model: str):
+        if "重规划器" in prompt:
+            return ('{"plan": [{"task": "改用列论文再查", "status": "pending"},'
+                    ' {"task": "整理答案", "status": "pending"}]}'), "stub-model"
+        if "任务规划器" in prompt:
+            return ('{"plan": [{"task": "查引用质量", "status": "pending"},'
+                    ' {"task": "整理答案", "status": "pending"}]}'), "stub-model"
+        return next(replies), "stub-model"
+
+    monkeypatch.setattr(main, "generate_answer", scripted)
+
+    events = []
+
+    async def on_event(event):
+        events.append(event)
+
+    result = asyncio.run(tools.run_agent("查一下参考文献质量", 3, on_event=on_event))
+
+    assert result["steps"][0]["ok"] is False
+    plans = [event["plan"] for event in events if event["type"] == "plan"]
+    assert any(any(item["status"] == "failed" for item in plan) for plan in plans)
+    assert any(any(item["task"] == "改用列论文再查" for item in plan) for plan in plans)
+    assert result["plan"][0]["status"] == "failed"
+    assert any(item["task"] == "改用列论文再查" for item in result["plan"])
+    # 先推失败标记，再推重规划后的计划
+    assert [event["type"] for event in events].count("plan") == 3
